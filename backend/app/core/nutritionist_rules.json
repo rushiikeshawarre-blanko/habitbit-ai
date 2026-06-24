@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "healthy": 8,
+    "high_protein": 10,
+    "protein": 5,
+    "balanced": 5,
+    "fast_food": -6,
+    "junk_food": -8,
+    "dessert": -5,
+    "sugary_beverage": -4
+  }
+}
