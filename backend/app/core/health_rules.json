@@ -1,0 +1,106 @@
+{
+  "rule_version": "v2.0",
+  "scoring_version": "s2.0",
+  "dimension_weights": {
+    "nutrition": 0.40,
+    "processing": 0.30,
+    "cooking": 0.20,
+    "balance": 0.10
+  },
+  "base_dimension_scores": {
+    "nutrition": 50,
+    "processing": 100,
+    "cooking": 100,
+    "balance": 50
+  },
+  "category_thresholds": {
+    "Healthy": 80,
+    "Moderately Healthy": 50,
+    "Junk Food": 25,
+    "Super Junk Food": 0
+  },
+  "dimension_rules": {
+    "nutrition": [
+      { "attribute": "protein_level", "operator": "equals", "value": "High", "points": 25, "factor": "High Protein", "type": "positive", "source": "attribute" },
+      { "attribute": "protein_level", "operator": "equals", "value": "Moderate", "points": 10, "factor": "Moderate Protein", "type": "positive", "source": "attribute" },
+      { "attribute": "protein_level", "operator": "equals", "value": "Very Low", "points": -5, "factor": "Very Low Protein", "type": "negative", "source": "attribute" },
+      { "attribute": "fiber_level", "operator": "equals", "value": "High", "points": 25, "factor": "High Fiber", "type": "positive", "source": "attribute" },
+      { "attribute": "fiber_level", "operator": "equals", "value": "Moderate", "points": 10, "factor": "Moderate Fiber", "type": "positive", "source": "attribute" },
+      { "attribute": "sugar_level", "operator": "equals", "value": "High", "points": -25, "factor": "High Sugar", "type": "negative", "source": "attribute" },
+      { "attribute": "sugar_level", "operator": "equals", "value": "Moderate", "points": -10, "factor": "Moderate Sugar", "type": "negative", "source": "attribute" },
+      { "attribute": "sugar_level", "operator": "equals", "value": "Low", "points": 5, "factor": "Low Sugar", "type": "positive", "source": "attribute" },
+      { "attribute": "sodium_level", "operator": "equals", "value": "High", "points": -25, "factor": "High Sodium", "type": "negative", "source": "attribute" },
+      { "attribute": "sodium_level", "operator": "equals", "value": "Moderate", "points": -10, "factor": "Moderate Sodium", "type": "negative", "source": "attribute" },
+      { "attribute": "sodium_level", "operator": "equals", "value": "Low", "points": 5, "factor": "Low Sodium", "type": "positive", "source": "attribute" },
+      { "attribute": "glycemic_load", "operator": "equals", "value": "High", "points": -15, "factor": "High Glycemic Load", "type": "negative", "source": "knowledge" },
+      { "attribute": "glycemic_load", "operator": "equals", "value": "Very High", "points": -25, "factor": "Very High Glycemic Load", "type": "negative", "source": "knowledge" },
+      { "attribute": "fruit_vegetable_percentage", "operator": "greater_than", "value": "49", "points": 15, "factor": "High Fruit/Vegetable Content", "type": "positive", "source": "knowledge" }
+    ],
+    "processing": [
+      { "attribute": "processing_level", "operator": "equals", "value": "Minimal", "points": 0, "factor": "Minimal Processing", "type": "positive", "source": "attribute" },
+      { "attribute": "processing_level", "operator": "equals", "value": "Processed", "points": -30, "factor": "Processed Food", "type": "negative", "source": "attribute" },
+      { "attribute": "processing_level", "operator": "equals", "value": "Ultra Processed", "points": -70, "factor": "Ultra Processed", "type": "negative", "source": "attribute" },
+      { "attribute": "nova_group", "operator": "equals", "value": "4", "points": -30, "factor": "NOVA Group 4 (Ultra Processed)", "type": "negative", "source": "knowledge" },
+      { "attribute": "nova_group", "operator": "equals", "value": "1", "points": 10, "factor": "NOVA Group 1 (Unprocessed)", "type": "positive", "source": "knowledge" }
+    ],
+    "cooking": [
+      { "attribute": "cooking_method", "operator": "equals", "value": "Raw", "points": 0, "factor": "Raw Cooking", "type": "positive", "source": "attribute" },
+      { "attribute": "cooking_method", "operator": "equals", "value": "Boiled", "points": 0, "factor": "Boiled Cooking", "type": "positive", "source": "attribute" },
+      { "attribute": "cooking_method", "operator": "equals", "value": "Steamed", "points": 0, "factor": "Steamed Cooking", "type": "positive", "source": "attribute" },
+      { "attribute": "cooking_method", "operator": "equals", "value": "Grilled", "points": -10, "factor": "Grilled Cooking", "type": "positive", "source": "attribute" },
+      { "attribute": "cooking_method", "operator": "equals", "value": "Roasted", "points": -10, "factor": "Roasted Cooking", "type": "positive", "source": "attribute" },
+      { "attribute": "cooking_method", "operator": "equals", "value": "Baked", "points": -10, "factor": "Baked Cooking", "type": "positive", "source": "attribute" },
+      { "attribute": "cooking_method", "operator": "equals", "value": "Stir Fried", "points": -30, "factor": "Stir Fried", "type": "negative", "source": "attribute" },
+      { "attribute": "cooking_method", "operator": "equals", "value": "Deep Fried", "points": -70, "factor": "Deep Fried", "type": "negative", "source": "attribute" }
+    ],
+    "balance": [
+      { "attribute": "fat_level", "operator": "equals", "value": "High", "points": -20, "factor": "High Fat", "type": "negative", "source": "attribute" },
+      { "attribute": "fat_level", "operator": "equals", "value": "Low", "points": 10, "factor": "Low Fat", "type": "positive", "source": "attribute" },
+      { "attribute": "carb_level", "operator": "equals", "value": "High", "points": -20, "factor": "High Carbohydrates", "type": "negative", "source": "attribute" },
+      { "attribute": "carb_level", "operator": "equals", "value": "Low", "points": 10, "factor": "Low Carbohydrates", "type": "positive", "source": "attribute" },
+      { "attribute": "carb_level", "operator": "equals", "value": "Very Low", "points": 10, "factor": "Very Low Carbohydrates", "type": "positive", "source": "attribute" },
+      { "attribute": "fat_quality", "operator": "equals", "value": "Mostly Saturated", "points": -15, "factor": "High Saturated Fat", "type": "negative", "source": "knowledge" },
+      { "attribute": "fat_quality", "operator": "equals", "value": "Trans Fat", "points": -25, "factor": "Trans Fat Content", "type": "negative", "source": "knowledge" }
+    ]
+  },
+  "constraints": [
+    {
+      "conditions": [
+        { "attribute": "processing_level", "operator": "equals", "value": "Ultra Processed" }
+      ],
+      "max_health_category": "Junk Food",
+      "reason": "Ultra Processed constraint"
+    },
+    {
+      "conditions": [
+        { "attribute": "nova_group", "operator": "equals", "value": "4" }
+      ],
+      "max_health_category": "Junk Food",
+      "reason": "NOVA Group 4 constraint"
+    },
+    {
+      "conditions": [
+        { "attribute": "cooking_method", "operator": "equals", "value": "Deep Fried" },
+        { "attribute": "fat_level", "operator": "equals", "value": "High" }
+      ],
+      "max_health_category": "Junk Food",
+      "reason": "Deep Fried + High Fat constraint"
+    },
+    {
+      "conditions": [
+        { "attribute": "meal_type", "operator": "equals", "value": "Beverage" },
+        { "attribute": "sugar_level", "operator": "equals", "value": "High" }
+      ],
+      "max_health_category": "Super Junk Food",
+      "reason": "Sugary Beverage constraint"
+    },
+    {
+      "conditions": [
+        { "attribute": "beverage_type", "operator": "equals", "value": "Soft Drink" },
+        { "attribute": "glycemic_load", "operator": "equals", "value": "Very High" }
+      ],
+      "max_health_category": "Super Junk Food",
+      "reason": "Sugary Soft Drink constraint"
+    }
+  ]
+}

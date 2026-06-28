@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { useSession } from "next-auth/react";
 import { MailCheck, RefreshCw, CheckCircle2, AlertCircle } from "lucide-react";
+import { API_BASE } from "@/app/config";
 
 interface OrderEmailImportCardProps {
   onImportComplete: () => void;
@@ -11,6 +12,7 @@ interface OrderEmailImportCardProps {
 export default function OrderEmailImportCard({ onImportComplete }: OrderEmailImportCardProps) {
   const { data: session } = useSession();
   const [loading, setLoading] = useState(false);
+  const [statusText, setStatusText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [stats, setStats] = useState<{
     swiggy_found: number;
@@ -28,9 +30,11 @@ export default function OrderEmailImportCard({ onImportComplete }: OrderEmailImp
     setLoading(true);
     setError(null);
     setStats(null);
+    setStatusText("Discovering order emails...");
 
     try {
-      const response = await fetch("http://localhost:8000/api/gmail/import-orders", {
+      // 1. Discover order emails metadata
+      const response = await fetch(`${API_BASE}/api/gmail/import-orders`, {
         method: "POST",
         headers: {
           "X-User-Email": session.user.email,
@@ -39,10 +43,37 @@ export default function OrderEmailImportCard({ onImportComplete }: OrderEmailImp
 
       if (!response.ok) {
         const errorData = await response.json();
-        throw new Error(errorData.detail || "Failed to import order emails");
+        throw new Error(errorData.detail || "Failed to discover order emails");
       }
 
       const data = await response.json();
+      
+      // 2. Fetch HTML bodies from Gmail to database cache
+      setStatusText("Caching email body content...");
+      const fetchResp = await fetch(`${API_BASE}/api/gmail/fetch-order-bodies`, {
+        method: "POST",
+        headers: {
+          "X-User-Email": session.user.email,
+        },
+      });
+      if (!fetchResp.ok) {
+        const errorData = await fetchResp.json();
+        throw new Error(errorData.detail || "Failed to cache email bodies");
+      }
+      
+      // 3. Parse cached HTML content into structured orders
+      setStatusText("Parsing restaurant orders...");
+      const parseResp = await fetch(`${API_BASE}/api/gmail/parse-orders`, {
+        method: "POST",
+        headers: {
+          "X-User-Email": session.user.email,
+        },
+      });
+      if (!parseResp.ok) {
+        const errorData = await parseResp.json();
+        throw new Error(errorData.detail || "Failed to parse structured orders");
+      }
+
       setStats({
         swiggy_found: data.swiggy_found,
         zomato_found: data.zomato_found,
@@ -59,6 +90,7 @@ export default function OrderEmailImportCard({ onImportComplete }: OrderEmailImp
       setError(err.message || "An unexpected error occurred during email import.");
     } finally {
       setLoading(false);
+      setStatusText("");
     }
   };
 
@@ -113,7 +145,7 @@ export default function OrderEmailImportCard({ onImportComplete }: OrderEmailImp
           {loading ? (
             <>
               <RefreshCw className="h-4 w-4 animate-spin text-white" />
-              <span>Importing...</span>
+              <span>{statusText || "Importing..."}</span>
             </>
           ) : (
             <>
@@ -125,3 +157,4 @@ export default function OrderEmailImportCard({ onImportComplete }: OrderEmailImp
     </div>
   );
 }
+

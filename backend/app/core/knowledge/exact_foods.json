@@ -1,0 +1,114 @@
+{
+  "Mango Ice Cream": {
+    "food_group": "Ice Cream",
+    "glycemic_load": "High",
+    "fat_quality": "Mostly Saturated",
+    "fruit_vegetable_percentage": 5,
+    "primary_ingredient": "Milk",
+    "secondary_ingredients": ["Mango Pulp", "Sugar", "Cream"],
+    "dietary_tags": ["Vegetarian", "Contains Dairy"]
+  },
+  "Chicken Burger": {
+    "food_group": "Burgers",
+    "primary_ingredient": "Chicken Patty",
+    "secondary_ingredients": ["Bread Bun", "Lettuce", "Mayo", "Cheese"],
+    "dietary_tags": ["Contains Gluten", "Contains Dairy", "High Protein"]
+  },
+  "Veg Pizza": {
+    "food_group": "Pizza",
+    "fruit_vegetable_percentage": 15,
+    "secondary_ingredients": ["Cheese", "Tomato Sauce", "Bell Peppers", "Onions"]
+  },
+  "French Fries": {
+    "food_group": "Chips",
+    "primary_ingredient": "Potato",
+    "secondary_ingredients": ["Vegetable Oil", "Salt"]
+  },
+  "Chocolate Milkshake": {
+    "food_group": "Milkshake",
+    "secondary_ingredients": ["Milk", "Chocolate Syrup", "Sugar"]
+  },
+  "Diet Coke": {
+    "food_group": "Soft Drink",
+    "glycemic_load": "Very Low",
+    "primary_ingredient": "Water",
+    "secondary_ingredients": ["Carbon Dioxide", "Aspartame"]
+  },
+  "Espresso": {
+    "food_group": "Coffee",
+    "glycemic_load": "Very Low"
+  },
+  "Green Tea": {
+    "food_group": "Tea",
+    "glycemic_load": "Very Low"
+  },
+  "Apple Juice": {
+    "food_group": "Juice",
+    "glycemic_load": "Medium",
+    "primary_ingredient": "Apple",
+    "fruit_vegetable_percentage": 100
+  },
+  "Mixed Fruit Smoothie": {
+    "food_group": "Smoothie",
+    "glycemic_load": "Medium",
+    "primary_ingredient": "Mixed Fruits",
+    "fruit_vegetable_percentage": 100
+  },
+  "Paneer Butter Masala": {
+    "food_group": "Dairy",
+    "glycemic_load": "Medium",
+    "fat_quality": "Mostly Saturated",
+    "fruit_vegetable_percentage": 10,
+    "primary_ingredient": "Paneer (Cottage Cheese)",
+    "secondary_ingredients": ["Tomato Puree", "Butter", "Cream", "Spices"],
+    "dietary_tags": ["Vegetarian", "Contains Dairy"]
+  },
+  "Butter Chicken": {
+    "food_group": "Poultry",
+    "glycemic_load": "Medium",
+    "primary_ingredient": "Chicken",
+    "secondary_ingredients": ["Tomato Puree", "Butter", "Cream", "Spices"],
+    "dietary_tags": ["Contains Dairy", "High Protein"]
+  },
+  "Boiled Egg": {
+    "food_group": "Eggs",
+    "glycemic_load": "Very Low",
+    "primary_ingredient": "Eggs",
+    "dietary_tags": ["Vegetarian", "Contains Eggs", "High Protein"]
+  },
+  "Chicken Pizza": {
+    "food_group": "Pizza",
+    "glycemic_load": "High",
+    "primary_ingredient": "Flour",
+    "secondary_ingredients": ["Cheese", "Chicken", "Tomato Sauce"],
+    "dietary_tags": ["Contains Gluten", "Contains Dairy", "High Protein"]
+  },
+  "Cheese Kofta": {
+    "food_group": "Dairy",
+    "glycemic_load": "Medium",
+    "primary_ingredient": "Paneer",
+    "secondary_ingredients": ["Gravy", "Cheese", "Spices"],
+    "dietary_tags": ["Vegetarian", "Contains Dairy"]
+  },
+  "Veg Kolhapuri": {
+    "food_group": "Vegetables",
+    "glycemic_load": "Low",
+    "primary_ingredient": "Mixed Vegetables",
+    "secondary_ingredients": ["Spices", "Gravy"],
+    "dietary_tags": ["Vegetarian", "Vegan"]
+  },
+  "Shawarma": {
+    "food_group": "Poultry",
+    "glycemic_load": "Very Low",
+    "primary_ingredient": "Chicken",
+    "secondary_ingredients": ["Garlic Sauce"],
+    "dietary_tags": ["High Protein"]
+  },
+  "Shawarma Platter": {
+    "food_group": "Poultry",
+    "glycemic_load": "Very Low",
+    "primary_ingredient": "Chicken",
+    "secondary_ingredients": ["Pita Bread", "Garlic Sauce", "Salad"],
+    "dietary_tags": ["Contains Gluten", "High Protein"]
+  }
+}

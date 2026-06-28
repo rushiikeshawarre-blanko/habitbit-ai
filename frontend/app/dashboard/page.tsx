@@ -26,6 +26,7 @@ import { useSession } from "next-auth/react";
 import ConnectGmailButton from "@/components/gmail/connect-gmail-button";
 import OrderEmailImportCard from "@/components/orders/order-email-import-card";
 import OrderEmailTable from "@/components/orders/order-email-table";
+import { API_BASE } from "@/app/config";
 
 // Nutritionist-Driven Mock Data
 const MOCK_PROFILE = {
@@ -163,6 +164,248 @@ const SUGGESTED_PROMPTS = [
   "Which menu swaps are recommended for my fast food habits?"
 ];
 
+const EMPTY_PROFILE = {
+  total_spend: 0,
+  total_orders: 0,
+  avg_order_value: 0,
+  health_score: null,
+  protein_score: null,
+  top_restaurants: [],
+  top_dishes: [],
+  spending_trends: [],
+  weekly_insights: null,
+  orders_list: [],
+  category_distribution: {},
+  late_night_percentage: null,
+  healthy_unhealthy_ratio: null,
+  most_ordered_category: "",
+  health_score_breakdown: null
+};
+
+const computeProfileFromOrders = (orders: any[]) => {
+  if (!orders || orders.length === 0) return EMPTY_PROFILE;
+
+  let total_spend = 0;
+  let total_orders = orders.length;
+  let total_classified_items = 0;
+  let sum_health_score = 0;
+  let protein_items_count = 0;
+
+  const category_distribution: Record<string, number> = {};
+  const restaurant_spend: Record<string, number> = {};
+  const restaurant_orders: Record<string, number> = {};
+  const dish_counts: Record<string, { count: number; categories: string[] }> = {};
+  const monthly_data: Record<string, { spend: number; orders: number }> = {};
+
+  let late_night_orders = 0;
+  let weekend_orders = 0;
+  let weekend_health_sum = 0;
+  let weekend_health_count = 0;
+  let weekday_orders = 0;
+  let weekday_health_sum = 0;
+  let weekday_health_count = 0;
+
+  let total_healthy_count = 0;
+  let total_unhealthy_count = 0;
+
+  orders.forEach(order => {
+    const spend = parseFloat(order.order_total) || 0;
+    total_spend += spend;
+
+    // Monthly spend
+    const month = order.order_date ? order.order_date.substring(0, 7) : null;
+    if (month) {
+      if (!monthly_data[month]) {
+        monthly_data[month] = { spend: 0, orders: 0 };
+      }
+      monthly_data[month].spend += spend;
+      monthly_data[month].orders += 1;
+    }
+
+    // Restaurant grouping
+    const restName = order.restaurant_name || "Unknown Restaurant";
+    restaurant_spend[restName] = (restaurant_spend[restName] || 0) + spend;
+    restaurant_orders[restName] = (restaurant_orders[restName] || 0) + 1;
+
+    // Check Late Night (10 PM to 4 AM)
+    if (order.order_time) {
+      try {
+        const hour = parseInt(order.order_time.split(":")[0], 10);
+        if (hour >= 22 || hour < 4) {
+          late_night_orders += 1;
+        }
+      } catch (e) {}
+    }
+
+    // Check Weekend vs Weekday
+    let isWeekend = false;
+    if (order.order_date) {
+      try {
+        const day = new Date(order.order_date).getDay();
+        isWeekend = (day === 0 || day === 6); // Sunday = 0, Saturday = 6
+      } catch (e) {}
+    }
+
+    if (isWeekend) {
+      weekend_orders += 1;
+    } else {
+      weekday_orders += 1;
+    }
+
+    // Items
+    (order.items || []).forEach((item: any) => {
+      const qty = parseInt(item.quantity, 10) || 1;
+      const name = item.name || "";
+      const classif = item.classification;
+
+      // Count dishes
+      if (!dish_counts[name]) {
+        dish_counts[name] = { count: 0, categories: item.categories || [] };
+      }
+      dish_counts[name].count += qty;
+
+      if (classif) {
+        const itemScore = parseFloat(classif.health_score);
+        if (!isNaN(itemScore)) {
+          total_classified_items += qty;
+          sum_health_score += itemScore * qty;
+          
+          if (isWeekend) {
+            weekend_health_sum += itemScore * qty;
+            weekend_health_count += qty;
+          } else {
+            weekday_health_sum += itemScore * qty;
+            weekday_health_count += qty;
+          }
+        }
+
+        // Protein Score calculation
+        const isProtein = (classif.protein_level === "High" || 
+                           classif.protein_level === "Moderate" || 
+                           (classif.dietary_tags || []).includes("High Protein"));
+        if (isProtein) {
+          protein_items_count += qty;
+        }
+
+        // Healthy vs Unhealthy ratio count
+        const cat = classif.health_category;
+        if (cat === "Healthy" || cat === "Moderately Healthy") {
+          total_healthy_count += qty;
+        } else if (cat === "Junk Food" || cat === "Super Junk Food") {
+          total_unhealthy_count += qty;
+        }
+
+        // Category distribution
+        const group = classif.food_group || "Other";
+        category_distribution[group] = (category_distribution[group] || 0) + qty;
+      }
+    });
+  });
+
+  const avg_order_value = total_orders > 0 ? Math.round((total_spend / total_orders) * 100) / 100 : 0;
+  const health_score = total_classified_items > 0 ? Math.round(sum_health_score / total_classified_items) : null;
+  
+  const total_items_count = Object.values(dish_counts).reduce((acc, d) => acc + d.count, 0);
+  const protein_score = total_items_count > 0 ? Math.round((protein_items_count / total_items_count) * 100) : null;
+
+  const ratio_sum = total_healthy_count + total_unhealthy_count;
+  const healthy_ratio = ratio_sum > 0 ? Math.round((total_healthy_count / ratio_sum) * 100) : 50;
+  const unhealthy_ratio = ratio_sum > 0 ? (100 - healthy_ratio) : 50;
+
+  const spending_trends = Object.entries(monthly_data)
+    .map(([month, data]) => ({ month, spend: data.spend, orders: data.orders }))
+    .sort((a, b) => a.month.localeCompare(b.month));
+
+  const top_restaurants = Object.entries(restaurant_orders)
+    .map(([name, ordersCount]) => ({
+      name,
+      orders: ordersCount,
+      spend: restaurant_spend[name] || 0
+    }))
+    .sort((a, b) => b.orders - a.orders)
+    .slice(0, 5);
+
+  const top_dishes = Object.entries(dish_counts)
+    .map(([name, data]) => ({
+      name,
+      count: data.count,
+      categories: data.categories
+    }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5);
+
+  const late_night_percentage = total_orders > 0 ? Math.round((late_night_orders / total_orders) * 1000) / 10 : 0;
+
+  const weekend_avg = weekend_health_count > 0 ? Math.round(weekend_health_sum / weekend_health_count) : null;
+  const weekday_avg = weekday_health_count > 0 ? Math.round(weekday_health_sum / weekday_health_count) : null;
+
+  const positive_factors: string[] = [];
+  const negative_factors: string[] = [];
+
+  if (health_score && health_score >= 70) {
+    positive_factors.push(`Excellent health score of ${health_score}/100 based on your food choices`);
+  }
+  if (healthy_ratio >= 60) {
+    positive_factors.push(`Healthy meals represent ${healthy_ratio}% of your ordered items`);
+  }
+  if (protein_score && protein_score >= 50) {
+    positive_factors.push(`Strong protein inclusion with a Protein Score of ${protein_score}/100`);
+  }
+
+  if (health_score && health_score < 50) {
+    negative_factors.push(`Health score of ${health_score}/100 indicates opportunity for nutrition improvements`);
+  }
+  if (late_night_percentage >= 15) {
+    negative_factors.push(`Late-night ordering behavior detected (${late_night_percentage}% of orders placed after 10 PM)`);
+  }
+  if (weekday_avg && weekend_avg && weekday_avg > weekend_avg + 5) {
+    negative_factors.push(`Weekend binge drops your score by ${weekday_avg - weekend_avg} points compared to weekdays`);
+  }
+
+  if (positive_factors.length === 0) {
+    positive_factors.push("Ingesting clean orders history...");
+  }
+  if (negative_factors.length === 0) {
+    negative_factors.push("No severe negative factors detected yet.");
+  }
+
+  const health_score_breakdown = {
+    score: health_score || 0,
+    positive_factors,
+    negative_factors
+  };
+
+  return {
+    total_spend,
+    total_orders,
+    avg_order_value,
+    health_score,
+    protein_score,
+    healthy_unhealthy_ratio: {
+      healthy: healthy_ratio,
+      unhealthy: unhealthy_ratio
+    },
+    category_distribution,
+    spending_trends,
+    weekly_insights: {
+      weekday_spend: Object.values(monthly_data).reduce((acc, m) => acc + m.spend, 0) * (weekday_orders / (weekday_orders + weekend_orders || 1)),
+      weekday_orders,
+      weekday_health_score: weekday_avg || 0,
+      weekend_spend: Object.values(monthly_data).reduce((acc, m) => acc + m.spend, 0) * (weekend_orders / (weekday_orders + weekend_orders || 1)),
+      weekend_orders,
+      weekend_health_score: weekend_avg || 0,
+      binge_difference: weekday_avg && weekend_avg ? Math.max(0, weekday_avg - weekend_avg) : 0
+    },
+    top_restaurants,
+    top_dishes,
+    health_score_breakdown,
+    late_night_percentage,
+    weekend_binge_score: weekend_avg || 0,
+    most_ordered_category: Object.entries(category_distribution).sort((a,b) => b[1] - a[1])[0]?.[0] || "",
+    orders_list: orders
+  };
+};
+
 export default function Dashboard() {
   const [profile, setProfile] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -181,12 +424,41 @@ export default function Dashboard() {
 
   const [orderEmails, setOrderEmails] = useState<any[]>([]);
   const [loadingEmails, setLoadingEmails] = useState(false);
+  const [orders, setOrders] = useState<any[]>([]);
+  const [loadingOrders, setLoadingOrders] = useState(false);
+
+  const displayProfile = profile ?? computeProfileFromOrders(orders);
+
+  const loadOrders = async () => {
+    if (!session?.user?.email) return;
+    setLoadingOrders(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/orders`, {
+        headers: {
+          "X-User-Email": session.user.email,
+        },
+      });
+      if (response.ok) {
+        const data = await response.json();
+        setOrders(data);
+      }
+    } catch (e) {
+      console.error("Failed to load orders", e);
+    } finally {
+      setLoadingOrders(false);
+    }
+  };
+
+  const handleImportComplete = () => {
+    loadOrderEmails();
+    loadOrders();
+  };
 
   const loadOrderEmails = async () => {
     if (!session?.user?.email) return;
     setLoadingEmails(true);
     try {
-      const response = await fetch("http://localhost:8000/api/gmail/order-emails", {
+      const response = await fetch(`${API_BASE}/api/gmail/order-emails`, {
         headers: {
           "X-User-Email": session.user.email,
         },
@@ -205,7 +477,7 @@ export default function Dashboard() {
   const checkGmailStatus = async () => {
     if (!session?.user?.email) return;
     try {
-      const response = await fetch("http://localhost:8000/api/gmail/status", {
+      const response = await fetch(`${API_BASE}/api/gmail/status`, {
         headers: {
           "X-User-Email": session.user.email,
         },
@@ -225,6 +497,7 @@ export default function Dashboard() {
     if (session?.user?.email) {
       checkGmailStatus();
       loadOrderEmails();
+      loadOrders();
     } else {
       setCheckingGmail(false);
     }
@@ -270,7 +543,7 @@ export default function Dashboard() {
 
   // Check backend config
   useEffect(() => {
-    fetch("http://localhost:8000/")
+    fetch(`${API_BASE}/`)
       .then((res) => res.json())
       .then((data) => {
         if (data.openai_configured) {
@@ -322,7 +595,7 @@ export default function Dashboard() {
     formData.append("file", file);
 
     try {
-      const response = await fetch("http://localhost:8000/api/upload", {
+      const response = await fetch(`${API_BASE}/api/upload`, {
         method: "POST",
         body: formData,
       });
@@ -352,7 +625,7 @@ export default function Dashboard() {
     formData.append("text", uploadText);
 
     try {
-      const response = await fetch("http://localhost:8000/api/upload", {
+      const response = await fetch(`${API_BASE}/api/upload`, {
         method: "POST",
         body: formData,
       });
@@ -390,7 +663,7 @@ export default function Dashboard() {
   };
 
   const sendChatMessage = async (msgText: string) => {
-    if (!msgText.trim() || !profile) return;
+    if (!msgText.trim()) return;
     
     const updatedHistory = [...chatHistory, { role: "user", content: msgText }];
     setChatHistory(updatedHistory);
@@ -398,12 +671,12 @@ export default function Dashboard() {
     setChatLoading(true);
 
     try {
-      const response = await fetch("http://localhost:8000/api/chat", {
+      const response = await fetch(`${API_BASE}/api/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           messages: updatedHistory,
-          profile: profile
+          profile: displayProfile
         }),
       });
 
@@ -421,14 +694,13 @@ export default function Dashboard() {
   };
 
   // Filter and paging
-  const filteredOrders = profile?.orders_list?.filter((order: any) => {
+  const filteredOrders = orders.filter((order: any) => {
     const search = searchTerm.toLowerCase();
-    const matchesRest = order.restaurant_name.toLowerCase().includes(search);
-    const matchesItems = order.items.some((item: any) => item.name.toLowerCase().includes(search));
-    const matchesCategories = order.items.some((item: any) => 
-      (item.categories || []).some((cat: string) => cat.toLowerCase().includes(search))
+    const matchesRest = order.restaurant_name?.toLowerCase().includes(search);
+    const matchesItems = order.items?.some((item: any) => 
+      (item.name || "").toLowerCase().includes(search)
     );
-    return matchesRest || matchesItems || matchesCategories;
+    return matchesRest || matchesItems;
   }) || [];
 
   const totalPages = Math.ceil(filteredOrders.length / itemsPerPage);
@@ -439,8 +711,8 @@ export default function Dashboard() {
 
   // SVG doughnut chart slice computation
   const getDoughnutSlices = () => {
-    if (!profile) return [];
-    const dist = profile.category_distribution;
+    if (!displayProfile || !displayProfile.category_distribution) return [];
+    const dist = displayProfile.category_distribution;
     const total = Object.values(dist).reduce((a: any, b: any) => a + b, 0) as number;
     if (total === 0) return [];
     
@@ -466,9 +738,9 @@ export default function Dashboard() {
   };
 
   const getAreaChartPath = () => {
-    if (!profile || !profile.spending_trends || profile.spending_trends.length < 2) return { area: "", line: "", points: [] };
+    if (!displayProfile || !displayProfile.spending_trends || displayProfile.spending_trends.length < 2) return { area: "", line: "", points: [] };
     
-    const trends = profile.spending_trends;
+    const trends = displayProfile.spending_trends;
     const width = 500;
     const height = 180;
     const padding = 35;
@@ -598,7 +870,7 @@ export default function Dashboard() {
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               <div className="lg:col-span-1">
-                <OrderEmailImportCard onImportComplete={loadOrderEmails} />
+                <OrderEmailImportCard onImportComplete={handleImportComplete} />
               </div>
               <div className="lg:col-span-2">
                 <OrderEmailTable emails={orderEmails} loading={loadingEmails} />
@@ -607,7 +879,7 @@ export default function Dashboard() {
           </div>
         )}
 
-        {!profile ? (
+        {!profile && orders.length === 0 ? (
           // Upload & import view inside protected dashboard
           <div className="max-w-3xl w-full mx-auto py-12 flex flex-col items-center justify-center text-center">
             <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-white max-w-2xl leading-tight">
@@ -711,7 +983,7 @@ export default function Dashboard() {
                 ))}
               </div>
               <div className="text-xs text-slate-400">
-                Audited <span className="text-violet-400 font-semibold">{profile.total_orders}</span> orders
+                Audited <span className="text-violet-400 font-semibold">{displayProfile.total_orders}</span> orders
               </div>
             </div>
 
@@ -724,8 +996,8 @@ export default function Dashboard() {
                   <div className="glass-panel glass-panel-hover p-5 flex items-center justify-between">
                     <div>
                       <span className="text-xs font-semibold text-slate-400 tracking-wider">Total Spending</span>
-                      <h3 className="text-2xl font-bold mt-1 text-white">₹{profile.total_spend.toLocaleString()}</h3>
-                      <span className="text-[10px] text-slate-500">Average: ₹{profile.avg_order_value}</span>
+                      <h3 className="text-2xl font-bold mt-1 text-white">₹{displayProfile.total_spend.toLocaleString()}</h3>
+                      <span className="text-[10px] text-slate-500">Average: ₹{displayProfile.avg_order_value}</span>
                     </div>
                     <div className="h-10 w-10 rounded-lg bg-violet-500/10 border border-violet-500/20 flex items-center justify-center">
                       <DollarSign className="h-5 w-5 text-violet-400" />
@@ -736,7 +1008,7 @@ export default function Dashboard() {
                   <div className="glass-panel glass-panel-hover p-5 flex items-center justify-between">
                     <div>
                       <span className="text-xs font-semibold text-slate-400 tracking-wider">Order Volume</span>
-                      <h3 className="text-2xl font-bold mt-1 text-white">{profile.total_orders}</h3>
+                      <h3 className="text-2xl font-bold mt-1 text-white">{displayProfile.total_orders}</h3>
                       <span className="text-[10px] text-slate-500">Swiggy & Zomato combined</span>
                     </div>
                     <div className="h-10 w-10 rounded-lg bg-blue-500/10 border border-blue-500/20 flex items-center justify-center">
@@ -750,8 +1022,10 @@ export default function Dashboard() {
                       <span className="text-xs font-semibold text-slate-400 tracking-wider">Health Score</span>
                       <div className="flex items-baseline gap-1 mt-1">
                         <h3 className={`text-2xl font-bold ${
-                          profile.health_score >= 70 ? "text-emerald-400" : profile.health_score >= 50 ? "text-amber-400" : "text-rose-400"
-                        }`}>{profile.health_score}</h3>
+                          displayProfile.health_score !== null
+                            ? (displayProfile.health_score >= 70 ? "text-emerald-400" : displayProfile.health_score >= 50 ? "text-amber-400" : "text-rose-400")
+                            : "text-slate-400"
+                        }`}>{displayProfile.health_score ?? "--"}</h3>
                         <span className="text-xs text-slate-500">/100</span>
                       </div>
                       <span className="text-[10px] text-slate-500">Nutritionist rules engine</span>
@@ -760,15 +1034,21 @@ export default function Dashboard() {
                       <svg className="absolute w-full h-full transform -rotate-90">
                         <circle cx="22" cy="22" r="18" stroke="rgba(255,255,255,0.05)" strokeWidth="3.5" fill="none" />
                         <circle cx="22" cy="22" r="18" 
-                           stroke={profile.health_score >= 70 ? "#10b981" : profile.health_score >= 50 ? "#f59e0b" : "#f43f5e"}
+                           stroke={
+                             displayProfile.health_score !== null
+                               ? (displayProfile.health_score >= 70 ? "#10b981" : displayProfile.health_score >= 50 ? "#f59e0b" : "#f43f5e")
+                               : "rgba(255,255,255,0.1)"
+                           }
                            strokeWidth="3.5" 
                            fill="none" 
                            strokeDasharray={2 * Math.PI * 18}
-                           strokeDashoffset={2 * Math.PI * 18 * (1 - profile.health_score / 100)}
+                           strokeDashoffset={2 * Math.PI * 18 * (1 - (displayProfile.health_score ?? 0) / 100)}
                         />
                       </svg>
                       <Award className={`h-4.5 w-4.5 ${
-                        profile.health_score >= 70 ? "text-emerald-400" : profile.health_score >= 50 ? "text-amber-400" : "text-rose-400"
+                        displayProfile.health_score !== null
+                          ? (displayProfile.health_score >= 70 ? "text-emerald-400" : displayProfile.health_score >= 50 ? "text-amber-400" : "text-rose-400")
+                          : "text-slate-500"
                       }`} />
                     </div>
                   </div>
@@ -779,8 +1059,10 @@ export default function Dashboard() {
                       <span className="text-xs font-semibold text-slate-400 tracking-wider">Protein Score</span>
                       <div className="flex items-baseline gap-1 mt-1">
                         <h3 className={`text-2xl font-bold ${
-                          profile.protein_score >= 50 ? "text-emerald-400" : "text-amber-400"
-                        }`}>{profile.protein_score}</h3>
+                          displayProfile.protein_score !== null
+                            ? (displayProfile.protein_score >= 50 ? "text-emerald-400" : "text-amber-400")
+                            : "text-slate-400"
+                        }`}>{displayProfile.protein_score ?? "--"}</h3>
                         <span className="text-xs text-slate-500">/100</span>
                       </div>
                       <span className="text-[10px] text-slate-500">Protein inclusion index</span>
@@ -806,7 +1088,7 @@ export default function Dashboard() {
                     <div className="space-y-3">
                       <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 block">Positive Factors</span>
                       <ul className="space-y-2.5">
-                        {(profile.health_score_breakdown?.positive_factors || []).map((factor: string, i: number) => (
+                        {(displayProfile.health_score_breakdown?.positive_factors || []).map((factor: string, i: number) => (
                           <li key={i} className="flex items-start gap-2.5 text-xs text-slate-300">
                             <CheckCircle className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
                             <span>{factor}</span>
@@ -819,7 +1101,7 @@ export default function Dashboard() {
                     <div className="space-y-3">
                       <span className="text-[11px] font-bold uppercase tracking-wider text-rose-400 block">Negative Factors</span>
                       <ul className="space-y-2.5">
-                        {(profile.health_score_breakdown?.negative_factors || []).map((factor: string, i: number) => (
+                        {(displayProfile.health_score_breakdown?.negative_factors || []).map((factor: string, i: number) => (
                           <li key={i} className="flex items-start gap-2.5 text-xs text-slate-300">
                             <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
                             <span>{factor}</span>
@@ -867,7 +1149,7 @@ export default function Dashboard() {
                         <circle cx="75" cy="75" r="38" fill="#111118" />
                       </svg>
                       <div className="absolute flex flex-col items-center text-center">
-                        <span className="text-2xl font-black text-white">{profile.health_score}</span>
+                        <span className="text-2xl font-black text-white">{displayProfile.health_score ?? "--"}</span>
                         <span className="text-[9px] uppercase tracking-wider text-slate-500 font-bold">Index</span>
                       </div>
                     </div>
@@ -891,7 +1173,7 @@ export default function Dashboard() {
                     </div>
 
                     <div className="h-44 w-full mt-4 relative">
-                      {profile.spending_trends.length >= 2 ? (
+                      {displayProfile.spending_trends.length >= 2 ? (
                         <svg viewBox="0 0 500 180" className="w-full h-full" preserveAspectRatio="none">
                           <defs>
                             <linearGradient id="chart-area-grad-ref" x1="0" y1="0" x2="0" y2="1">
@@ -933,7 +1215,7 @@ export default function Dashboard() {
                                 textAnchor="middle" 
                                 className="fill-violet-300 text-[10px] font-bold opacity-0 group-hover:opacity-100 transition-opacity"
                               >
-                                ₹{profile.spending_trends[i].spend}
+                                ₹{displayProfile.spending_trends[i].spend}
                               </text>
                             </g>
                           ))}
@@ -945,7 +1227,7 @@ export default function Dashboard() {
                       )}
                       
                       <div className="flex justify-between px-8 mt-2 text-[10px] text-slate-500 font-bold uppercase">
-                        {profile.spending_trends.map((t: any, i: number) => (
+                        {displayProfile.spending_trends.map((t: any, i: number) => (
                           <span key={i}>{t.month}</span>
                         ))}
                       </div>
@@ -966,51 +1248,59 @@ export default function Dashboard() {
                       <p className="text-xs text-slate-500">Tracks behavior metrics that reduce score</p>
                     </div>
 
-                    <div className="my-5 space-y-4">
-                      {/* Late Night Ordering % */}
-                      <div>
-                        <div className="flex justify-between text-xs mb-1">
-                          <span className="text-slate-400">Late Night Ordering (10 PM - 4 AM)</span>
-                          <span className={`font-semibold ${profile.late_night_percentage >= 15 ? "text-amber-400" : "text-emerald-400"}`}>
-                            {profile.late_night_percentage}%
-                          </span>
-                        </div>
-                        <div className="h-2 rounded-full bg-white/5 overflow-hidden">
-                          <div 
-                            className={`h-full rounded-full ${profile.late_night_percentage >= 15 ? "bg-amber-500" : "bg-emerald-500"}`} 
-                            style={{ width: `${profile.late_night_percentage}%` }} 
-                          />
-                        </div>
-                      </div>
+                    {displayProfile.weekly_insights ? (
+                      <>
+                        <div className="my-5 space-y-4">
+                          {/* Late Night Ordering % */}
+                          <div>
+                            <div className="flex justify-between text-xs mb-1">
+                              <span className="text-slate-400">Late Night Ordering (10 PM - 4 AM)</span>
+                              <span className={`font-semibold ${displayProfile.late_night_percentage !== null && displayProfile.late_night_percentage >= 15 ? "text-amber-400" : "text-emerald-400"}`}>
+                                {displayProfile.late_night_percentage ?? 0}%
+                              </span>
+                            </div>
+                            <div className="h-2 rounded-full bg-white/5 overflow-hidden">
+                              <div 
+                                className={`h-full rounded-full ${displayProfile.late_night_percentage !== null && displayProfile.late_night_percentage >= 15 ? "bg-amber-500" : "bg-emerald-500"}`} 
+                                style={{ width: `${displayProfile.late_night_percentage ?? 0}%` }} 
+                              />
+                            </div>
+                          </div>
 
-                      {/* Weekend drop */}
-                      <div>
-                        <div className="flex justify-between text-xs mb-1">
-                          <span className="text-slate-400">Weekend Health Drop</span>
-                          <span className={`font-semibold ${profile.weekly_insights.binge_difference > 10 ? "text-rose-400" : "text-emerald-400"}`}>
-                            -{profile.weekly_insights.binge_difference} pts
-                          </span>
+                          {/* Weekend drop */}
+                          <div>
+                            <div className="flex justify-between text-xs mb-1">
+                              <span className="text-slate-400">Weekend Health Drop</span>
+                              <span className={`font-semibold ${displayProfile.weekly_insights.binge_difference > 10 ? "text-rose-400" : "text-emerald-400"}`}>
+                                -{displayProfile.weekly_insights.binge_difference} pts
+                              </span>
+                            </div>
+                            <div className="h-2 rounded-full bg-white/5 overflow-hidden">
+                              <div 
+                                className={`h-full rounded-full ${displayProfile.weekly_insights.binge_difference > 10 ? "bg-rose-500" : "bg-emerald-500"}`} 
+                                style={{ width: `${Math.min(100, displayProfile.weekly_insights.binge_difference * 5)}%` }} 
+                              />
+                            </div>
+                          </div>
                         </div>
-                        <div className="h-2 rounded-full bg-white/5 overflow-hidden">
-                          <div 
-                            className={`h-full rounded-full ${profile.weekly_insights.binge_difference > 10 ? "bg-rose-500" : "bg-emerald-500"}`} 
-                            style={{ width: `${Math.min(100, profile.weekly_insights.binge_difference * 5)}%` }} 
-                          />
-                        </div>
-                      </div>
-                    </div>
 
-                    <div className="p-3 rounded-lg bg-white/5 border border-white/5 text-[11px] text-slate-400 leading-relaxed">
-                      {profile.weekly_insights.binge_difference > 10 ? (
-                        <span>
-                          ⚠️ Weekend orders drop by <b className="text-rose-400">{profile.weekly_insights.binge_difference} health points</b>. Ensure you swap Sunday fast food for balanced protein meals.
-                        </span>
-                      ) : (
-                        <span>
-                          🎉 Clean patterns! Weekends indicate solid choices matching your weekday standards.
-                        </span>
-                      )}
-                    </div>
+                        <div className="p-3 rounded-lg bg-white/5 border border-white/5 text-[11px] text-slate-400 leading-relaxed">
+                          {displayProfile.weekly_insights.binge_difference > 10 ? (
+                            <span>
+                              ⚠️ Weekend orders drop by <b className="text-rose-400">{displayProfile.weekly_insights.binge_difference} health points</b>. Ensure you swap Sunday fast food for balanced protein meals.
+                            </span>
+                          ) : (
+                            <span>
+                              🎉 Clean patterns! Weekends indicate solid choices matching your weekday standards.
+                            </span>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex-1 flex items-center justify-center p-6 text-center text-xs text-slate-500">
+                        Analytics pending Gmail import/upload
+                      </div>
+                    )}
                   </div>
 
                   {/* Healthy vs Unhealthy Ratio gauge */}
@@ -1022,14 +1312,14 @@ export default function Dashboard() {
 
                     <div className="my-6 space-y-4">
                       <div className="flex justify-between text-xs text-slate-400">
-                        <span>Healthy Items: <b>{profile.healthy_unhealthy_ratio?.healthy || 50}%</b></span>
-                        <span>Unhealthy Items: <b>{profile.healthy_unhealthy_ratio?.unhealthy || 50}%</b></span>
+                        <span>Healthy Items: <b>{displayProfile.healthy_unhealthy_ratio?.healthy || 0}%</b></span>
+                        <span>Unhealthy Items: <b>{displayProfile.healthy_unhealthy_ratio?.unhealthy || 0}%</b></span>
                       </div>
                       
                       <div className="h-4 rounded-full bg-rose-500 overflow-hidden flex">
                         <div 
                           className="h-full bg-emerald-500 transition-all"
-                          style={{ width: `${profile.healthy_unhealthy_ratio?.healthy || 50}%` }}
+                          style={{ width: `${displayProfile.healthy_unhealthy_ratio?.healthy || 0}%` }}
                         />
                       </div>
                       
@@ -1040,7 +1330,7 @@ export default function Dashboard() {
                     </div>
 
                     <div className="text-[11px] text-slate-500 text-center">
-                      Top category: <b className="text-violet-400">{profile.most_ordered_category}</b>
+                      Top category: <b className="text-violet-400">{displayProfile.most_ordered_category || "--"}</b>
                     </div>
                   </div>
 
@@ -1052,24 +1342,30 @@ export default function Dashboard() {
                     </div>
 
                     <div className="mt-4 space-y-3 flex-1 justify-center flex flex-col">
-                      {profile.top_dishes.map((dish: any, idx: number) => (
-                        <div key={idx} className="flex items-center justify-between text-xs">
-                          <div className="flex items-center gap-2 truncate">
-                            <span className="text-slate-500 font-bold w-4">{idx + 1}.</span>
-                            <span className="text-slate-300 font-medium truncate max-w-27.5">{dish.name}</span>
+                      {displayProfile.top_dishes.length > 0 ? (
+                        displayProfile.top_dishes.map((dish: any, idx: number) => (
+                          <div key={idx} className="flex items-center justify-between text-xs">
+                            <div className="flex items-center gap-2 truncate">
+                              <span className="text-slate-500 font-bold w-4">{idx + 1}.</span>
+                              <span className="text-slate-300 font-medium truncate max-w-27.5">{dish.name}</span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              {(dish.categories || []).slice(0, 1).map((cat: string, cIdx: number) => (
+                                <span key={cIdx} className={`px-2 py-0.5 rounded-sm text-[9px] font-bold uppercase tracking-wider ${
+                                  getCategoryColor(cat)
+                                }`}>
+                                  {cat}
+                                </span>
+                              ))}
+                              <span className="text-violet-400 font-bold">x{dish.count}</span>
+                            </div>
                           </div>
-                          <div className="flex items-center gap-2">
-                            {(dish.categories || []).slice(0, 1).map((cat: string, cIdx: number) => (
-                              <span key={cIdx} className={`px-2 py-0.5 rounded-sm text-[9px] font-bold uppercase tracking-wider ${
-                                getCategoryColor(cat)
-                              }`}>
-                                {cat}
-                              </span>
-                            ))}
-                            <span className="text-violet-400 font-bold">x{dish.count}</span>
-                          </div>
+                        ))
+                      ) : (
+                        <div className="flex-1 flex items-center justify-center p-6 text-center text-xs text-slate-500">
+                          No items found
                         </div>
-                      ))}
+                      )}
                     </div>
                   </div>
                   
@@ -1115,7 +1411,14 @@ export default function Dashboard() {
                       </tr>
                     </thead>
                     <tbody>
-                      {paginatedOrders.length > 0 ? (
+                      {loadingOrders ? (
+                        <tr>
+                          <td colSpan={6} className="py-8 text-center text-slate-500">
+                            <RefreshCw className="h-5 w-5 animate-spin mx-auto mb-2 text-violet-400" />
+                            Loading orders...
+                          </td>
+                        </tr>
+                      ) : paginatedOrders.length > 0 ? (
                         paginatedOrders.map((order: any, idx: number) => (
                           <tr key={idx} className="border-b border-white/5 hover:bg-white/2 transition-colors">
                             <td className="py-4 pl-2 font-semibold text-slate-200">{order.restaurant_name}</td>
@@ -1134,14 +1437,43 @@ export default function Dashboard() {
                             </td>
                             <td className="py-4 text-violet-400 font-bold">₹{order.order_total}</td>
                             <td className="py-4 text-right pr-2">
-                              <div className="flex justify-end gap-1.5 flex-wrap max-w-55">
-                                {Array.from(new Set(order.items.flatMap((it: any) => it.categories || []))).map((cat: any, cIdx: number) => (
-                                  <span key={cIdx} className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider ${
-                                    getCategoryColor(cat)
-                                  }`}>
-                                    {cat}
-                                  </span>
-                                ))}
+                              <div className="flex justify-end gap-1.5 flex-wrap max-w-75">
+                                {order.items.some((it: any) => it.classification !== null) ? (
+                                  <div className="flex flex-col gap-1 items-end w-full">
+                                    {order.items.map((it: any, itIdx: number) => {
+                                      if (!it.classification) {
+                                        return (
+                                          <div key={itIdx} className="flex gap-1 items-center justify-end text-[10px] text-slate-500">
+                                            <span className="font-medium">{it.name}:</span>
+                                            <span className="italic text-slate-600 bg-slate-500/5 px-1.5 py-0.2 rounded text-[9px]">Not Classified</span>
+                                          </div>
+                                        );
+                                      }
+                                      return (
+                                        <div key={itIdx} className="flex flex-wrap gap-1 justify-end items-center w-full">
+                                          <span className="text-[10px] text-slate-400 font-medium">{it.name}:</span>
+                                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider ${
+                                            getCategoryColor(it.classification.health_category)
+                                          }`}>
+                                            {it.classification.health_category} {it.classification.health_score !== null ? `(${it.classification.health_score})` : ''}
+                                          </span>
+                                          {it.classification.food_group && (
+                                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-zinc-500/10 text-zinc-400 border border-zinc-500/20">
+                                              {it.classification.food_group}
+                                            </span>
+                                          )}
+                                          {(it.classification.dietary_tags || []).slice(0, 2).map((tag: string, tIdx: number) => (
+                                            <span key={tIdx} className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-violet-500/10 text-violet-400 border border-violet-500/20">
+                                              {tag}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                ) : (
+                                  <span className="text-[11px] text-slate-500 italic">Not Classified</span>
+                                )}
                               </div>
                             </td>
                           </tr>

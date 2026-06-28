@@ -86,3 +86,56 @@ class GmailService:
             )
             resp.raise_for_status()
             return resp.json()
+
+    @staticmethod
+    async def get_full_message(access_token: str, message_id: str) -> dict:
+        """
+        Retrieve Gmail message body and headers with format=full.
+        Extracts headers, html_body, and text_body.
+        """
+        async with GmailService.get_gmail_client(access_token) as client:
+            resp = await client.get(
+                f"messages/{message_id}",
+                params={"format": "full"}
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            
+        payload = data.get("payload", {})
+        headers = payload.get("headers", [])
+        
+        # Extract body recursively from MIME parts
+        import base64
+        
+        def extract_body(part):
+            html_body = ""
+            text_body = ""
+            
+            mime_type = part.get("mimeType", "")
+            parts = part.get("parts", [])
+            body_data = part.get("body", {}).get("data", "")
+            
+            if body_data:
+                decoded = base64.urlsafe_b64decode(body_data).decode("utf-8", errors="ignore")
+                if mime_type == "text/html":
+                    html_body = decoded
+                elif mime_type == "text/plain":
+                    text_body = decoded
+                    
+            for p in parts:
+                h, t = extract_body(p)
+                if h:
+                    html_body += h
+                if t:
+                    text_body += t
+                    
+            return html_body, text_body
+            
+        html_content, text_content = extract_body(payload)
+        
+        return {
+            "headers": headers,
+            "html_body": html_content,
+            "text_body": text_content
+        }
+

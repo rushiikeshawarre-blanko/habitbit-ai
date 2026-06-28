@@ -252,3 +252,278 @@ class SupabaseClient:
                 except Exception:
                     pass
             return []
+
+    async def update_order_email_body(self, gmail_message_id: str, html_body: str, text_body: str, content_hash: str = None) -> dict:
+        """
+        Update the html_body, text_body, content_hash, and body_fetched fields for an email.
+        """
+        headers = self.headers.copy()
+        headers["Prefer"] = "return=representation"
+        payload = {
+            "html_body": html_body,
+            "text_body": text_body,
+            "body_fetched": True
+        }
+        if content_hash:
+            payload["content_hash"] = content_hash
+            
+        async with httpx.AsyncClient() as client:
+            resp = await client.patch(
+                f"{self.url}/rest/v1/order_emails?gmail_message_id=eq.{gmail_message_id}",
+                headers=headers,
+                json=payload
+            )
+            resp.raise_for_status()
+            if resp.text.strip():
+                try:
+                    res = resp.json()
+                    return res[0] if res else {"success": True}
+                except Exception:
+                    pass
+            return {"success": True}
+
+    async def update_order_email_duplicate(self, gmail_message_id: str, content_hash: str) -> dict:
+        """
+        Flag an email as a duplicate by content hash to prevent duplicate parsing.
+        """
+        headers = self.headers.copy()
+        headers["Prefer"] = "return=representation"
+        async with httpx.AsyncClient() as client:
+            resp = await client.patch(
+                f"{self.url}/rest/v1/order_emails?gmail_message_id=eq.{gmail_message_id}",
+                headers=headers,
+                json={
+                    "content_hash": content_hash,
+                    "body_fetched": True,
+                    "classification": "DUPLICATE",
+                    "imported": False
+                }
+            )
+            resp.raise_for_status()
+            if resp.text.strip():
+                try:
+                    res = resp.json()
+                    return res[0] if res else {}
+                except Exception:
+                    pass
+            return {}
+
+    async def get_email_by_content_hash(self, user_id: str, content_hash: str) -> list:
+        """
+        Check if an email with the given content hash is already registered for the user.
+        """
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(
+                f"{self.url}/rest/v1/order_emails?user_id=eq.{user_id}&content_hash=eq.{content_hash}&limit=1",
+                headers=self.headers
+            )
+            resp.raise_for_status()
+            return resp.json() if resp.text.strip() else []
+
+    async def get_unfetched_order_emails(self, user_id: str) -> list:
+        """
+        Get all ORDER_RESTAURANT emails for a user where body_fetched is False.
+        """
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(
+                f"{self.url}/rest/v1/order_emails?user_id=eq.{user_id}&classification=eq.ORDER_RESTAURANT&body_fetched=eq.false&order=received_at.desc",
+                headers=self.headers
+            )
+            resp.raise_for_status()
+            return resp.json() if resp.text.strip() else []
+
+    async def get_fetched_order_emails(self, user_id: str) -> list:
+        """
+        Get all ORDER_RESTAURANT emails for a user where body_fetched is True.
+        """
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(
+                f"{self.url}/rest/v1/order_emails?user_id=eq.{user_id}&classification=eq.ORDER_RESTAURANT&body_fetched=eq.true&order=received_at.desc",
+                headers=self.headers
+            )
+            resp.raise_for_status()
+            return resp.json() if resp.text.strip() else []
+
+    async def save_order(self, order_data: dict) -> dict:
+        """
+        Save a single structured order using UPSERT on user_id, platform, order_number.
+        """
+        headers = self.headers.copy()
+        headers["Prefer"] = "resolution=merge-duplicates,return=representation"
+        
+        async with httpx.AsyncClient() as client:
+            resp = await client.post(
+                f"{self.url}/rest/v1/orders?on_conflict=user_id,platform,order_number",
+                headers=headers,
+                json=order_data
+            )
+            resp.raise_for_status()
+            if resp.text.strip():
+                res = resp.json()
+                return res[0] if res else {}
+            return {}
+
+    async def save_order_items(self, order_id: str, items: list) -> list:
+        """
+        Delete old items for the order and bulk insert new items.
+        """
+        async with httpx.AsyncClient() as client:
+            # Delete old items
+            await client.delete(
+                f"{self.url}/rest/v1/order_items?order_id=eq.{order_id}",
+                headers=self.headers
+            )
+            if not items:
+                return []
+            
+            payload = []
+            for item in items:
+                payload.append({
+                    "order_id": order_id,
+                    "item_name": item["item_name"],
+                    "quantity": item["quantity"],
+                    "item_price": item.get("item_price")
+                })
+            
+            headers = self.headers.copy()
+            headers["Prefer"] = "return=representation"
+            resp = await client.post(
+                f"{self.url}/rest/v1/order_items",
+                headers=headers,
+                json=payload
+            )
+            resp.raise_for_status()
+            return resp.json() if resp.text.strip() else []
+
+    async def get_orders(self, user_id: str) -> list:
+        """
+        Get all orders with nested order items for a specific user, sorted by ordered_at descending.
+        """
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(
+                f"{self.url}/rest/v1/orders?user_id=eq.{user_id}&select=*,order_items(*)&order=ordered_at.desc",
+                headers=self.headers
+            )
+            resp.raise_for_status()
+            return resp.json() if resp.text.strip() else []
+
+    async def get_food_classification(self, normalized_food_name: str) -> dict:
+        """
+        Retrieve a food classification cache entry by normalized food name.
+        """
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(
+                f"{self.url}/rest/v1/food_classifications",
+                params={"normalized_food_name": f"eq.{normalized_food_name}"},
+                headers=self.headers
+            )
+            resp.raise_for_status()
+            if resp.text.strip():
+                try:
+                    results = resp.json()
+                    return results[0] if results else None
+                except Exception:
+                    pass
+            return None
+
+    async def get_food_classifications_batch(self, normalized_food_names: list) -> dict:
+        """
+        Retrieve multiple food classifications in a single request and return as a dict keyed by normalized_food_name.
+        """
+        if not normalized_food_names:
+            return {}
+        
+        # Double-quote names and escape nested double quotes with a backslash to handle special characters safely in PostgREST
+        quoted_names = []
+        for name in normalized_food_names:
+            escaped_name = name.replace('"', '\\"')
+            quoted_names.append(f'"{escaped_name}"')
+        filter_val = f"in.({','.join(quoted_names)})"
+        
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(
+                f"{self.url}/rest/v1/food_classifications",
+                params={"normalized_food_name": filter_val},
+                headers=self.headers
+            )
+            resp.raise_for_status()
+            records = resp.json() if resp.text.strip() else []
+            return {rec["normalized_food_name"]: rec for rec in records}
+
+    async def save_food_classification(self, classification_data: dict) -> dict:
+        """
+        Create or update a food classification record using UPSERT on normalized_food_name.
+        """
+        headers = self.headers.copy()
+        headers["Prefer"] = "resolution=merge-duplicates,return=representation"
+        async with httpx.AsyncClient() as client:
+            resp = await client.post(
+                f"{self.url}/rest/v1/food_classifications?on_conflict=normalized_food_name",
+                headers=headers,
+                json=classification_data
+            )
+            resp.raise_for_status()
+            if resp.text.strip():
+                try:
+                    res = resp.json()
+                    return res[0] if res else {}
+                except Exception:
+                    pass
+            return {}
+
+    async def save_food_classifications_bulk(self, classifications_data: list) -> list:
+        """
+        Bulk save or update food classification records using UPSERT on normalized_food_name.
+        """
+        if not classifications_data:
+            return []
+        headers = self.headers.copy()
+        headers["Prefer"] = "resolution=merge-duplicates,return=representation"
+        async with httpx.AsyncClient() as client:
+            resp = await client.post(
+                f"{self.url}/rest/v1/food_classifications?on_conflict=normalized_food_name",
+                headers=headers,
+                json=classifications_data
+            )
+            resp.raise_for_status()
+            return resp.json() if resp.text.strip() else []
+
+    async def get_uncategorized_foods(self) -> list:
+        """
+        Get all unique raw food item names from order_items that don't have completed classifications yet.
+        """
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(
+                f"{self.url}/rest/v1/order_items?select=item_name",
+                headers=self.headers
+            )
+            resp.raise_for_status()
+            raw_items = resp.json() if resp.text.strip() else []
+            
+            resp_class = await client.get(
+                f"{self.url}/rest/v1/food_classifications?status=eq.Completed&select=normalized_food_name",
+                headers=self.headers
+            )
+            resp_class.raise_for_status()
+            classified_foods = resp_class.json() if resp_class.text.strip() else []
+            
+        classified_set = {f["normalized_food_name"].lower() for f in classified_foods}
+        
+        from app.services.food_normalizer import normalize_food_name
+        
+        uncategorized_raw = []
+        seen_normalized = set()
+        
+        for item in raw_items:
+            raw_name = item.get("item_name")
+            if not raw_name:
+                continue
+            norm_name = normalize_food_name(raw_name)
+            if norm_name.lower() not in classified_set and norm_name.lower() not in seen_normalized:
+                seen_normalized.add(norm_name.lower())
+                uncategorized_raw.append(raw_name)
+                
+        return uncategorized_raw
+
+
+

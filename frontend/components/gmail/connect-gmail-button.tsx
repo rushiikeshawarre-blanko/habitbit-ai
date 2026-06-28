@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { Mail, CheckCircle, RefreshCw, LogOut } from "lucide-react";
 import { useSession } from "next-auth/react";
+import { API_BASE } from "@/app/config";
 
 interface ConnectGmailButtonProps {
   isConnected: boolean;
@@ -22,7 +23,7 @@ export default function ConnectGmailButton({
     if (!session?.user?.email) return;
     setActionLoading(true);
     try {
-      const response = await fetch("http://localhost:8000/api/gmail/auth-url", {
+      const response = await fetch(`${API_BASE}/api/gmail/auth-url`, {
         headers: {
           "X-User-Email": session.user.email,
         },
@@ -42,7 +43,7 @@ export default function ConnectGmailButton({
     if (!session?.user?.email) return;
     setActionLoading(true);
     try {
-      const response = await fetch("http://localhost:8000/api/gmail/disconnect", {
+      const response = await fetch(`${API_BASE}/api/gmail/disconnect`, {
         method: "POST",
         headers: {
           "X-User-Email": session.user.email,
