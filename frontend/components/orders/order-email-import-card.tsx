@@ -14,26 +14,17 @@ export default function OrderEmailImportCard({ onImportComplete }: OrderEmailImp
   const [loading, setLoading] = useState(false);
   const [statusText, setStatusText] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [stats, setStats] = useState<{
-    swiggy_found: number;
-    zomato_found: number;
-    orders_restaurant: number;
-    orders_grocery: number;
-    orders_cancelled: number;
-    orders_payment_only: number;
-    memberships: number;
-    promotions: number;
-  } | null>(null);
+  const [started, setStarted] = useState(false);
 
   const handleImport = async () => {
     if (!session?.user?.email) return;
     setLoading(true);
     setError(null);
-    setStats(null);
-    setStatusText("Discovering order emails...");
+    setStarted(false);
+    setStatusText("Initiating background ingestion...");
 
     try {
-      // 1. Discover order emails metadata
+      // Discover and process emails in the background
       const response = await fetch(`${API_BASE}/api/gmail/import-orders`, {
         method: "POST",
         headers: {
@@ -43,47 +34,16 @@ export default function OrderEmailImportCard({ onImportComplete }: OrderEmailImp
 
       if (!response.ok) {
         const errorData = await response.json();
-        throw new Error(errorData.detail || "Failed to discover order emails");
+        throw new Error(errorData.detail || "Failed to start background ingestion");
       }
 
       const data = await response.json();
       
-      // 2. Fetch HTML bodies from Gmail to database cache
-      setStatusText("Caching email body content...");
-      const fetchResp = await fetch(`${API_BASE}/api/gmail/fetch-order-bodies`, {
-        method: "POST",
-        headers: {
-          "X-User-Email": session.user.email,
-        },
-      });
-      if (!fetchResp.ok) {
-        const errorData = await fetchResp.json();
-        throw new Error(errorData.detail || "Failed to cache email bodies");
+      if (data.status === "started") {
+        setStarted(true);
       }
       
-      // 3. Parse cached HTML content into structured orders
-      setStatusText("Parsing restaurant orders...");
-      const parseResp = await fetch(`${API_BASE}/api/gmail/parse-orders`, {
-        method: "POST",
-        headers: {
-          "X-User-Email": session.user.email,
-        },
-      });
-      if (!parseResp.ok) {
-        const errorData = await parseResp.json();
-        throw new Error(errorData.detail || "Failed to parse structured orders");
-      }
-
-      setStats({
-        swiggy_found: data.swiggy_found,
-        zomato_found: data.zomato_found,
-        orders_restaurant: data.orders_restaurant,
-        orders_grocery: data.orders_grocery,
-        orders_cancelled: data.orders_cancelled,
-        orders_payment_only: data.orders_payment_only,
-        memberships: data.memberships,
-        promotions: data.promotions,
-      });
+      // Let the parent component know that import was triggered, which triggers orders refresh
       onImportComplete();
     } catch (err: any) {
       console.error("Import error:", err);
@@ -116,24 +76,15 @@ export default function OrderEmailImportCard({ onImportComplete }: OrderEmailImp
           </div>
         )}
 
-        {stats && (
+        {started && (
           <div className="p-4 rounded-xl bg-emerald-500/5 border border-emerald-500/15 text-xs text-left space-y-2">
             <div className="flex items-center gap-2 text-emerald-400 font-semibold">
               <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-              <span>Import Completed Successfully!</span>
+              <span>Import Initiated Successfully!</span>
             </div>
-            <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-slate-400 font-medium pl-6">
-              <div>Swiggy Found: <span className="text-white font-bold">{stats.swiggy_found}</span></div>
-              <div>Zomato Found: <span className="text-white font-bold">{stats.zomato_found}</span></div>
-              <div className="col-span-2 h-[1px] bg-white/5 my-1" />
-              <div className="col-span-2 text-[10px] font-bold text-violet-400 uppercase tracking-wider">Classification</div>
-              <div className="col-span-2 text-emerald-400 font-bold">Restaurant Orders: <span>{stats.orders_restaurant}</span></div>
-              <div>Groceries: <span className="text-white">{stats.orders_grocery}</span></div>
-              <div>Cancelled: <span className="text-white">{stats.orders_cancelled}</span></div>
-              <div>Payments Only: <span className="text-white">{stats.orders_payment_only}</span></div>
-              <div>Memberships: <span className="text-white">{stats.memberships}</span></div>
-              <div>Promotions: <span className="text-white">{stats.promotions}</span></div>
-            </div>
+            <p className="text-slate-400 pl-6 leading-relaxed">
+              We've started scanning your inbox, parsing order details, and running AI food classifications in the background. Your dashboard will automatically update with metrics as analysis progresses.
+            </p>
           </div>
         )}
 

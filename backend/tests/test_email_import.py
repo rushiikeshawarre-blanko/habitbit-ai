@@ -144,15 +144,8 @@ def test_api_import_orders_success(mock_import_all, mock_get_user):
     resp = client.post("/api/gmail/import-orders", headers={"X-User-Email": "test@example.com"})
     assert resp.status_code == 200
     assert resp.json() == {
-        "success": True,
-        "swiggy_found": 5,
-        "zomato_found": 3,
-        "orders_restaurant": 8,
-        "orders_grocery": 0,
-        "orders_cancelled": 0,
-        "orders_payment_only": 0,
-        "memberships": 0,
-        "promotions": 0
+        "status": "started",
+        "message": "Background ingestion started"
     }
 
 @patch("app.services.supabase_client.SupabaseClient.get_user_by_email")

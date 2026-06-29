@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     FRONTEND_URL: str = "http://localhost:3000"
     BACKEND_URL: str = "http://localhost:8000"
     ALLOWED_ORIGINS: str = "http://localhost:3000,https://habitbite.vercel.app,https://habitbite.in,https://www.habitbite.in"
+    CLASSIFICATION_PENDING_TIMEOUT_MINUTES: int = 10
 
     model_config = SettingsConfigDict(
         env_file=".env",

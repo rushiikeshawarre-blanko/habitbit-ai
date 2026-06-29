@@ -99,10 +99,10 @@ async def test_get_orders_enriched_classifications():
         assert "Wraps" in shawarma_item["categories"]
         assert "High Protein" in shawarma_item["categories"]
         
-        # 4. Verify classification = null for unclassified items
+        # 4. Verify classification status is Pending for unclassified items
         chips_item = items_1[1]
         assert chips_item["name"] == "Chicken & Chips"
-        assert chips_item["classification"] is None
+        assert chips_item["classification"]["status"] == "Pending"
         assert chips_item["categories"] == []
         
         # 5. Verify no N+1 queries: get_food_classifications_batch is called exactly once

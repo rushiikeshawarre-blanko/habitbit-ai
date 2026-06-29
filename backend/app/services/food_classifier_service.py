@@ -73,6 +73,8 @@ class FoodClassifierService:
         # 2. Batch Cache Lookup Timing
         lookup_start = time.perf_counter()
         
+        from app.core.config import settings
+
         cached_map = {}
         if not force_reclassify and unique_normalized_names:
             try:
@@ -93,9 +95,35 @@ class FoodClassifierService:
             
             is_hit = cached_record is not None and cached_record.get("status") == ClassificationStatus.COMPLETED.value
             
+            is_pending = cached_record is not None and cached_record.get("status") == "Pending"
+            if is_pending:
+                pending_time_str = cached_record.get("classified_at") or cached_record.get("updated_at")
+                if pending_time_str:
+                    try:
+                        pending_time = datetime.fromisoformat(pending_time_str.replace("Z", "+00:00"))
+                        delta = datetime.now(timezone.utc) - pending_time
+                        if delta.total_seconds() > settings.CLASSIFICATION_PENDING_TIMEOUT_MINUTES * 60:
+                            is_pending = False # timeout! treat as miss
+                            logger.warning(f"Pending classification for {norm_name} timed out. Retrying.")
+                    except Exception as parse_err:
+                        is_pending = False
+                        
+            is_failed = cached_record is not None and cached_record.get("status") == ClassificationStatus.FAILED.value
+            if is_failed:
+                failed_time_str = cached_record.get("classified_at") or cached_record.get("updated_at")
+                if failed_time_str:
+                    try:
+                        failed_time = datetime.fromisoformat(failed_time_str.replace("Z", "+00:00"))
+                        delta = datetime.now(timezone.utc) - failed_time
+                        if delta.total_seconds() > 24 * 3600:
+                            is_failed = False # retry!
+                            logger.info(f"Failed classification for {norm_name} is older than 24 hours. Retrying.")
+                    except Exception as parse_err:
+                        is_failed = False
+
             logger.debug(
                 f"Cache Verification - Raw: {repr(repr_raw)} | Normalized: {repr(norm_name)} | "
-                f"repr(normalized): {repr(norm_name)} | Status: {'HIT' if is_hit else 'MISS'}"
+                f"Status: {'HIT' if is_hit else 'PENDING' if is_pending else 'FAILED' if is_failed else 'MISS'}"
             )
             
             if is_hit:
@@ -103,6 +131,10 @@ class FoodClassifierService:
                 cached_found_names.append(norm_name)
                 # Verify cache key consistency
                 assert cached_record["normalized_food_name"] == norm_name, f"Cache key consistency failure! Expected {repr(norm_name)}, got {repr(cached_record['normalized_food_name'])}"
+                final_classifications[norm_name] = cached_record
+            elif is_pending or is_failed:
+                metrics["cache_hits"] += 1
+                cached_found_names.append(norm_name)
                 final_classifications[norm_name] = cached_record
             else:
                 metrics["cache_misses"] += 1
@@ -125,6 +157,25 @@ class FoodClassifierService:
             
             logger.info(f"OpenAI Batching - Batch size: {len(foods_sent)} | Number of OpenAI requests: 1")
             
+            # Save Pending placeholders to database first to lock them
+            pending_records = []
+            for norm_name in uncached_normalized_names:
+                pending_records.append({
+                    "id": str(uuid.uuid4()),
+                    "raw_food_name": normalized_to_raw[norm_name][0],
+                    "normalized_food_name": norm_name,
+                    "status": "Pending",
+                    "confidence_level": "Low",
+                    "classified_at": datetime.now(timezone.utc).isoformat()
+                })
+            
+            if not dry_run:
+                try:
+                    await self.supabase_client.save_food_classifications_bulk(pending_records)
+                    logger.info(f"Persisted {len(pending_records)} pending placeholders in database.")
+                except Exception as e:
+                    logger.error(f"Failed to save pending placeholders: {e}")
+
             # OpenAI Request Timing
             ai_start = time.perf_counter()
             try:
@@ -235,6 +286,7 @@ class FoodClassifierService:
 
             except Exception as e:
                 logger.error(f"Batch food classification API error: {e}")
+                failed_records = []
                 for norm_name in uncached_normalized_names:
                     metrics["failed"] += 1
                     failed_record = {
@@ -248,7 +300,15 @@ class FoodClassifierService:
                         "confidence_level": "Low",
                         "classified_at": datetime.now(timezone.utc).isoformat()
                     }
+                    failed_records.append(failed_record)
                     final_classifications[norm_name] = failed_record
+
+                if not dry_run and failed_records:
+                    try:
+                        await self.supabase_client.save_food_classifications_bulk(failed_records)
+                        logger.info(f"Persisted {len(failed_records)} failed statuses in database.")
+                    except Exception as db_err:
+                        logger.error(f"Failed to persist batch failed classifications: {db_err}")
 
         # 4. Response Merge & Verification
         response_classifications = []

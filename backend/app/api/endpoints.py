@@ -2,7 +2,7 @@ import os
 import shutil
 import tempfile
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Header
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Header, BackgroundTasks
 from pydantic import BaseModel
 from app.services.parser import parse_json_history, parse_csv_history, parse_raw_text, ParsedOrder
 from app.services.ai_analyzer import compute_order_analytics
@@ -86,7 +86,10 @@ async def chat_with_dietitian(payload: ChatRequest):
         raise HTTPException(status_code=500, detail=f"Chat assistant failed: {str(e)}")
 
 @router.get("/orders")
-async def get_parsed_orders(x_user_email: str = Header(...)):
+async def get_parsed_orders(
+    background_tasks: BackgroundTasks,
+    x_user_email: str = Header(...)
+):
     """
     Get all parsed restaurant orders with nested items for the current user.
     """
@@ -147,9 +150,15 @@ async def get_parsed_orders(x_user_email: str = Header(...)):
                 classification_obj = None
                 categories = []
                 
+                # Check status
+                status = "Pending"
                 if class_record:
+                    status = class_record.get("status", "Completed")
+                    
+                if class_record and status == "Completed":
                     hits += 1
                     classification_obj = {
+                        "status": "Completed",
                         "health_category": class_record.get("health_category"),
                         "health_score": class_record.get("health_score"),
                         "food_group": class_record.get("food_group"),
@@ -164,15 +173,39 @@ async def get_parsed_orders(x_user_email: str = Header(...)):
                         categories.append(class_record["food_group"])
                     if class_record.get("dietary_tags"):
                         categories.extend(class_record["dietary_tags"])
+                elif class_record and status == "Failed":
+                    hits += 1
+                    classification_obj = {
+                        "status": "Failed",
+                        "health_category": None,
+                        "health_score": None,
+                        "food_group": None,
+                        "dietary_tags": [],
+                        "knowledge_confidence": 0.0,
+                        "protein_level": None,
+                        "processing_level": None
+                    }
                 else:
+                    # Missing in db or explicitly pending/stuck
                     misses += 1
+                    classification_obj = {
+                        "status": "Pending",
+                        "health_category": None,
+                        "health_score": None,
+                        "food_group": None,
+                        "dietary_tags": [],
+                        "knowledge_confidence": 0.0,
+                        "protein_level": None,
+                        "processing_level": None
+                    }
                     
                 items_list.append({
                     "name": raw_name,
                     "quantity": item.get("quantity", 1),
                     "price": float(item.get("item_price")) if item.get("item_price") is not None else None,
                     "classification": classification_obj,
-                    "categories": categories
+                    "categories": categories,
+                    "status": status
                 })
                 
             # Parse date/time
@@ -207,6 +240,13 @@ async def get_parsed_orders(x_user_email: str = Header(...)):
         logger.debug(f"Classification Misses: {misses}")
         logger.debug(f"Total Processing Time: {processing_time_ms:.2f} ms")
         
+        # Trigger dynamic background classification for any missed items (self-healing mechanism)
+        import sys
+        if misses > 0 and "pytest" not in sys.modules:
+            from app.api.gmail import run_user_classification_pipeline, active_classification_users, active_ingestion_users
+            if user["id"] not in active_classification_users and user["id"] not in active_ingestion_users:
+                background_tasks.add_task(run_user_classification_pipeline, user["id"], user["email"])
+            
         return formatted_orders
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

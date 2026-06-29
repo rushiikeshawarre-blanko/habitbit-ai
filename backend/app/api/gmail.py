@@ -2,7 +2,7 @@ import uuid
 import httpx
 import hashlib
 from datetime import datetime, timezone, timedelta
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query, BackgroundTasks
 from fastapi.responses import RedirectResponse
 from app.core.config import settings
 from app.services.supabase_client import SupabaseClient
@@ -271,23 +271,216 @@ async def test_gmail_messages(x_user_email: str = Header(...)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+active_ingestion_users = set()
+
+async def run_full_ingestion_pipeline(user_id: str, user_email: str):
+    """
+    Orchestrates the entire ingestion pipeline:
+    1. Import emails (metadata) from Gmail.
+    2. Fetch HTML bodies for unfetched emails.
+    3. Parse email bodies and save orders + order items.
+    4. Run food classification and health scoring.
+    """
+    import logging
+    from datetime import datetime, timezone
+    from app.services.supabase_client import SupabaseClient
+    from app.services.email_import_service import EmailImportService
+    from app.services.gmail_service import GmailService
+    from app.services.order_parser_service import OrderParserService
+    from app.services.idempotency_utils import (
+        is_payload_identical,
+        compute_order_fingerprint,
+        compute_content_hash
+    )
+
+    logger = logging.getLogger(__name__)
+
+    if user_id in active_ingestion_users:
+        logger.info(f"Ingestion pipeline already running for user: {user_email}. Skipping duplicate request.")
+        return
+
+    active_ingestion_users.add(user_id)
+    logger.info(f"Starting full background ingestion pipeline for user: {user_email}")
+
+    supabase_client = SupabaseClient()
+
+    try:
+        # Step 1: Import email metadata
+        logger.info("Ingestion Step 1/4: Discovering order emails...")
+        await EmailImportService.import_all_order_emails(user_id)
+
+        # Step 2: Fetch HTML bodies
+        logger.info("Ingestion Step 2/4: Caching email bodies...")
+        token_info = await supabase_client.get_gmail_token_by_user_id(user_id)
+        if not token_info or not token_info.get("refresh_token") or not token_info.get("gmail_connected"):
+            logger.warning(f"Gmail not connected or refresh token missing for user {user_id}")
+            return
+
+        try:
+            token_data = await GmailService.refresh_access_token(token_info["refresh_token"])
+            access_token = token_data.get("access_token")
+        except Exception as e:
+            logger.error(f"Failed to refresh access token: {str(e)}")
+            return
+
+        unfetched_emails = await supabase_client.get_unfetched_order_emails(user_id)
+        for email in unfetched_emails:
+            msg_id = email["gmail_message_id"]
+            try:
+                full_msg = await GmailService.get_full_message(access_token, msg_id)
+                html = full_msg.get("html_body", "")
+                text = full_msg.get("text_body", "")
+                body_for_hash = text or html
+                content_hash = compute_content_hash(body_for_hash)
+
+                existing = await supabase_client.get_email_by_content_hash(user_id, content_hash)
+                if existing and existing[0]["gmail_message_id"] != msg_id:
+                    await supabase_client.update_order_email_duplicate(msg_id, content_hash)
+                    continue
+
+                await supabase_client.update_order_email_body(msg_id, html, text, content_hash)
+            except Exception as e:
+                logger.error(f"Failed to fetch body for message {msg_id}: {e}")
+
+        # Step 3: Parse emails into orders
+        logger.info("Ingestion Step 3/4: Parsing restaurant orders...")
+        fetched_emails = await supabase_client.get_fetched_order_emails(user_id)
+        existing_orders = await supabase_client.get_orders(user_id)
+        existing_msg_ids = {o["gmail_message_id"] for o in existing_orders if o.get("gmail_message_id")}
+
+        existing_order_map = {}
+        for o in existing_orders:
+            if o.get("platform") and o.get("order_number"):
+                key = (
+                    user_id,
+                    o["platform"].capitalize(),
+                    str(o["order_number"]).strip().lower()
+                )
+                existing_order_map[key] = o
+
+        existing_fingerprints = {compute_order_fingerprint(o) for o in existing_orders}
+        parser_service = OrderParserService()
+        seen_in_batch = set()
+        success_count = 0
+
+        for email in fetched_emails:
+            msg_id = email["gmail_message_id"]
+            platform = email["source"]
+            html_body = email.get("html_body", "")
+            received_at = email.get("received_at")
+
+            if msg_id in existing_msg_ids:
+                continue
+
+            if not received_at:
+                received_at = datetime.now(timezone.utc).isoformat()
+            elif isinstance(received_at, datetime):
+                received_at = received_at.isoformat()
+
+            res = parser_service.parse_email_content(platform, html_body, received_at)
+            order_num = res.get("order_number")
+
+            if res["parsed"] and order_num:
+                order_num_str = str(order_num).strip().lower()
+                plat_cap = platform.capitalize()
+                order_key = (user_id, plat_cap, order_num_str)
+
+                if order_key in seen_in_batch:
+                    continue
+                seen_in_batch.add(order_key)
+
+                if order_key in existing_order_map:
+                    old_order = existing_order_map[order_key]
+                    new_payload = {
+                        "restaurant_name": res.get("restaurant_name"),
+                        "ordered_at": res.get("ordered_at") or received_at,
+                        "total_amount": res.get("total_amount"),
+                        "items": res.get("items") or []
+                    }
+                    if is_payload_identical(old_order, new_payload):
+                        continue
+                    else:
+                        continue
+
+            elif res["parsed"] and not order_num:
+                fingerprint_payload = {
+                    "user_id": user_id,
+                    "platform": platform.capitalize(),
+                    "restaurant_name": res.get("restaurant_name"),
+                    "ordered_at": res.get("ordered_at") or received_at,
+                    "total_amount": res.get("total_amount"),
+                    "items": res.get("items") or []
+                }
+                new_fp = compute_order_fingerprint(fingerprint_payload)
+
+                if new_fp in seen_in_batch:
+                    continue
+                seen_in_batch.add(new_fp)
+
+                if new_fp in existing_fingerprints:
+                    continue
+                existing_fingerprints.add(new_fp)
+
+            order_payload = {
+                "user_id": user_id,
+                "gmail_message_id": msg_id,
+                "platform": platform.capitalize(),
+                "restaurant_name": res.get("restaurant_name"),
+                "order_number": res.get("order_number"),
+                "ordered_at": res.get("ordered_at") or received_at,
+                "subtotal": res.get("subtotal"),
+                "taxes": res.get("taxes"),
+                "delivery_fee": res.get("delivery_fee"),
+                "discount": res.get("discount"),
+                "total_amount": res.get("total_amount"),
+                "currency": "INR",
+                "parsed": res["parsed"],
+                "parsed_at": res.get("parsed_at"),
+                "parse_error": res.get("parse_error"),
+                "parser_version": res.get("parser_version") or "v1"
+            }
+
+            try:
+                saved_order = await supabase_client.save_order(order_payload)
+                if res["parsed"] and saved_order and "id" in saved_order:
+                    await supabase_client.save_order_items(
+                        saved_order["id"],
+                        [{"item_name": item["name"], "quantity": item["quantity"], "item_price": item.get("price")} for item in res["items"]]
+                    )
+                    success_count += 1
+            except Exception as e:
+                logger.error(f"Failed to save order/items for message {msg_id}: {e}")
+
+        # Step 4: Run food classification pipeline
+        logger.info("Ingestion Step 4/4: Triggering food classification pipeline...")
+        await run_user_classification_pipeline(user_id, user_email)
+        logger.info("Background ingestion and analysis pipeline finished successfully.")
+
+    except Exception as e:
+        logger.error(f"Failed during full ingestion pipeline: {e}", exc_info=True)
+    finally:
+        active_ingestion_users.discard(user_id)
+
 @router.post("/import-orders")
-async def import_orders(x_user_email: str = Header(...)):
+async def import_orders(
+    background_tasks: BackgroundTasks,
+    x_user_email: str = Header(...)
+):
     """
     Import Swiggy and Zomato order emails from Gmail and save them to Supabase.
+    Orchestrates the full ingestion process asynchronously.
     """
     user = await supabase_client.get_user_by_email(x_user_email)
     if not user:
         raise HTTPException(status_code=401, detail="User not authenticated.")
         
-    try:
-        stats = await EmailImportService.import_all_order_emails(user["id"])
-        return {
-            "success": True,
-            **stats
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    # Start the full ingestion and analysis pipeline asynchronously
+    background_tasks.add_task(run_full_ingestion_pipeline, user["id"], user["email"])
+    
+    return {
+        "status": "started",
+        "message": "Background ingestion started"
+    }
 
 @router.get("/order-emails")
 async def list_order_emails(x_user_email: str = Header(...)):
@@ -367,8 +560,138 @@ async def fetch_order_bodies(x_user_email: str = Header(...)):
         "skipped_duplicates": skipped_dup_msg
     }
 
+# In-memory lock set to prevent concurrent classifications for the same user
+active_classification_users = set()
+
+async def run_user_classification_pipeline(user_id: str, user_email: str):
+    """
+    Runs the complete food classification and health scoring pipeline for the user's dishes.
+    Called automatically after a successful Gmail import/parsing run.
+    """
+    import logging
+    from datetime import datetime, timezone
+    from app.services.supabase_client import SupabaseClient
+    from app.services.food_classifier_service import FoodClassifierService
+    from app.services.food_normalizer import normalize_food_name
+    from app.services.health_rule_engine import HealthRuleEngine
+    from app.core.health_rules import HealthRulesConfig
+
+    logger = logging.getLogger(__name__)
+
+    if user_id in active_classification_users:
+        logger.info(f"Classification pipeline already running for user: {user_email}. Skipping duplicate request.")
+        return
+
+    active_classification_users.add(user_id)
+    logger.info(f"Starting automatic classification pipeline for user: {user_email}")
+    
+    supabase_client = SupabaseClient()
+    
+    try:
+        # 1. Fetch user orders
+        orders = await supabase_client.get_orders(user_id)
+        if not orders:
+            logger.info("No orders found for classification.")
+            return
+
+        # 2. Extract unique raw food names
+        raw_food_names = []
+        for order in orders:
+            for item in order.get("order_items", []):
+                name = item.get("item_name")
+                if name:
+                    raw_food_names.append(name)
+                    
+        if not raw_food_names:
+            logger.info("No order items found to classify.")
+            return
+
+        # 3. Step 1: Classify raw food names using AI and cache them
+        classifier_service = FoodClassifierService(supabase_client=supabase_client)
+        classification_result = await classifier_service.classify_foods(raw_food_names)
+        logger.info(f"AI Food Classification complete: {classification_result.get('metrics')}")
+
+        # 4. Step 2: Extract normalized names for health scoring
+        normalized_names = set()
+        for name in raw_food_names:
+            norm = normalize_food_name(name)
+            if norm:
+                normalized_names.add(norm)
+                
+        unique_names_list = list(normalized_names)
+        if not unique_names_list:
+            logger.info("No normalized names found for health scoring.")
+            return
+
+        # 5. Step 3: Run the Health Scoring Engine on all unique foods
+        cached_classifications = await supabase_client.get_food_classifications_batch(unique_names_list)
+        health_engine = HealthRuleEngine()
+        current_rule_ver = HealthRulesConfig.get_rule_version()
+        current_enrichment_ver = health_engine.knowledge_resolver.enrichment_version
+        
+        records_to_save = []
+        
+        for norm_name in unique_names_list:
+            record = cached_classifications.get(norm_name)
+            if not record or record.get("status") != "Completed":
+                continue
+                
+            has_valid_health = (
+                record.get("health_category") is not None and
+                record.get("rule_version") == current_rule_ver and
+                record.get("enrichment_version") == current_enrichment_ver
+            )
+            
+            if not has_valid_health:
+                health_output = health_engine.evaluate_health(record)
+                updated_record = record.copy()
+                updated_record.update({
+                    "health_category": health_output["health_category"].value if hasattr(health_output["health_category"], "value") else str(health_output["health_category"]),
+                    "health_score": health_output["health_score"],
+                    "health_reason": health_output["health_reason"],
+                    "positive_factors": health_output["positive_factors"],
+                    "negative_factors": health_output["negative_factors"],
+                    "rule_version": health_output["rule_version"],
+                    "scoring_version": health_output["scoring_version"],
+                    
+                    # Knowledge fields
+                    "food_group": health_output["food_group"],
+                    "glycemic_load": health_output["glycemic_load"],
+                    "fat_quality": health_output["fat_quality"],
+                    "fruit_vegetable_percentage": health_output["fruit_vegetable_percentage"],
+                    "beverage_type": health_output["beverage_type"],
+                    "nova_group": health_output["nova_group"],
+                    "enrichment_version": health_output["enrichment_version"],
+                    "enriched_at": datetime.now(timezone.utc).isoformat(),
+                    "health_classified_at": datetime.now(timezone.utc).isoformat(),
+                    
+                    # Principal resolver fields
+                    "knowledge_source": health_output["knowledge_source"],
+                    "knowledge_confidence": health_output["knowledge_confidence"],
+                    "dietary_tags": health_output["dietary_tags"],
+                    "primary_ingredient": health_output["primary_ingredient"],
+                    "secondary_ingredients": health_output["secondary_ingredients"],
+                    "cuisine": health_output["cuisine"],
+                    "meal_type": health_output["meal_type"]
+                })
+                records_to_save.append(updated_record)
+
+        if records_to_save:
+            await supabase_client.save_food_classifications_bulk(records_to_save)
+            logger.info(f"Successfully computed and saved {len(records_to_save)} health classifications.")
+        else:
+            logger.info("All imported food items already had cached health scores.")
+
+    except Exception as e:
+        logger.error(f"Failed during user classification pipeline: {e}", exc_info=True)
+    finally:
+        active_classification_users.discard(user_id)
+
 @router.post("/parse-orders")
-async def parse_orders(x_user_email: str = Header(...)):
+async def parse_orders(
+    background_tasks: BackgroundTasks,
+    x_user_email: str = Header(...)
+):
     """
     Parse previously downloaded HTML emails and store structured orders & order_items.
     Does not make any Gmail API calls.
@@ -545,6 +868,9 @@ async def parse_orders(x_user_email: str = Header(...)):
             logger.error(f"Failed to save order/items for message {msg_id}: {e}", exc_info=True)
             fail_count += 1
             
+    if success_count > 0:
+        background_tasks.add_task(run_user_classification_pipeline, user["id"], user["email"])
+
     return {
         "emails_processed": len(fetched_emails),
         "orders_parsed": success_count,

@@ -105,9 +105,9 @@ async def test_classifier_cache_miss(mock_save_bulk, mock_get_batch):
     
     mock_get_batch.assert_called_once_with(["Chicken Shawarma"])
     mock_provider.classify_foods_batch.assert_called_once_with(["Chicken Shawarma"])
-    mock_save_bulk.assert_called_once()
+    assert mock_save_bulk.call_count == 2
     
-    saved_payload = mock_save_bulk.call_args[0][0][0]
+    saved_payload = mock_save_bulk.call_args_list[1][0][0][0]
     assert saved_payload["normalized_food_name"] == "Chicken Shawarma"
     assert saved_payload["canonical_name"] == "Chicken Shawarma Wrap"
     assert saved_payload["status"] == ClassificationStatus.COMPLETED.value
@@ -205,7 +205,7 @@ async def test_duplicate_protection_and_batching(mock_save_bulk, mock_get_batch)
     
     mock_get_batch.assert_called_once_with(["Paneer Tikka"])
     mock_provider.classify_foods_batch.assert_called_once_with(["Paneer Tikka"])
-    mock_save_bulk.assert_called_once()
+    assert mock_save_bulk.call_count == 2
 
 @pytest.mark.anyio
 @patch("app.services.supabase_client.SupabaseClient.get_food_classifications_batch")
@@ -254,3 +254,43 @@ async def test_mismatch_logging(mock_save_bulk, mock_get_batch):
         
     saved_payload = mock_save_bulk.call_args[0][0][0]
     assert saved_payload["normalized_food_name"] == "Veg Burger"
+
+@pytest.mark.anyio
+@patch("app.services.supabase_client.SupabaseClient.get_food_classifications_batch")
+@patch("app.services.supabase_client.SupabaseClient.save_food_classifications_bulk")
+async def test_failed_classification_persistence(mock_save_bulk, mock_get_batch):
+    """
+    Verify that when OpenAI classification fails, the failed status is persisted in the database.
+    """
+    mock_get_batch.return_value = {}
+    
+    mock_provider = MagicMock(spec=OpenAIProvider)
+    mock_provider.provider_version = "openai-v1"
+    mock_provider.prompt_version = "food-prompt-v1"
+    # Simulate API failure / exception
+    mock_provider.classify_foods_batch.side_effect = Exception("OpenAI API rate limit exceeded")
+    
+    service = FoodClassifierService(provider=mock_provider)
+    result = await service.classify_foods(["Failed Food Dish"])
+    
+    # Verify metrics reflect the failure
+    assert result["metrics"]["total_items"] == 1
+    assert result["metrics"]["unique_items"] == 1
+    assert result["metrics"]["cache_hits"] == 0
+    assert result["metrics"]["cache_misses"] == 1
+    assert result["metrics"]["failed"] == 1
+    
+    # save_food_classifications_bulk must be called twice:
+    # 1. With Pending placeholder
+    # 2. With Failed status record after exception
+    assert mock_save_bulk.call_count == 2
+    
+    # Check the Pending save
+    pending_payload = mock_save_bulk.call_args_list[0][0][0][0]
+    assert pending_payload["normalized_food_name"] == "Failed Food Dish"
+    assert pending_payload["status"] == "Pending"
+    
+    # Check the Failed save
+    failed_payload = mock_save_bulk.call_args_list[1][0][0][0]
+    assert failed_payload["normalized_food_name"] == "Failed Food Dish"
+    assert failed_payload["status"] == "Failed"

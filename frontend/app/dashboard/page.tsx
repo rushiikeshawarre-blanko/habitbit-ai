@@ -429,6 +429,43 @@ export default function Dashboard() {
 
   const displayProfile = profile ?? computeProfileFromOrders(orders);
 
+  // Count items by status for progress tracking
+  let totalItemsCount = 0;
+  let pendingItemsCount = 0;
+  let completedItemsCount = 0;
+  let failedItemsCount = 0;
+
+  orders.forEach(order => {
+    (order.items || []).forEach((item: any) => {
+      const qty = parseInt(item.quantity, 10) || 1;
+      totalItemsCount += qty;
+      const status = item.status || (item.classification && item.classification.status) || "Pending";
+      if (status === "Pending") {
+        pendingItemsCount += qty;
+      } else if (status === "Completed") {
+        completedItemsCount += qty;
+      } else if (status === "Failed") {
+        failedItemsCount += qty;
+      }
+    });
+  });
+
+  const isAnalyzing = orders.length > 0 && pendingItemsCount > 0;
+  const completedOrFailedCount = totalItemsCount - pendingItemsCount;
+  const analysisProgress = totalItemsCount > 0 ? Math.round((completedOrFailedCount / totalItemsCount) * 100) : 0;
+
+  // Auto-polling when analysis is in progress
+  useEffect(() => {
+    if (!isAnalyzing) return;
+
+    const interval = setInterval(() => {
+      loadOrders();
+      loadOrderEmails();
+    }, 3000);
+
+    return () => clearInterval(interval);
+  }, [isAnalyzing]);
+
   const loadOrders = async () => {
     if (!session?.user?.email) return;
     setLoadingOrders(true);
@@ -988,7 +1025,48 @@ export default function Dashboard() {
             </div>
 
             {activeTab === "dashboard" && (
-              <div className="flex flex-col gap-6">
+              isAnalyzing ? (
+                /* Premium "Analyzing your meals..." state */
+                <div className="glass-panel p-8 sm:p-12 border border-white/10 shadow-[0_0_30px_rgba(139,92,246,0.1)] flex flex-col items-center justify-center text-center gap-6 max-w-2xl mx-auto my-8 rounded-2xl animate-fade-in">
+                  <div className="relative h-24 w-24 flex items-center justify-center">
+                    {/* Glowing spinning ring */}
+                    <div className="absolute inset-0 rounded-full border-4 border-violet-500/10 border-t-violet-500 animate-spin" />
+                    {/* Inner pulsing orb */}
+                    <div className="h-16 w-16 rounded-full bg-violet-600/20 border border-violet-500/30 flex items-center justify-center animate-pulse">
+                      <Sparkles className="h-8 w-8 text-violet-400" />
+                    </div>
+                  </div>
+                  
+                  <div className="space-y-2">
+                    <h2 className="text-2xl font-black text-white tracking-tight">Analyzing your meals...</h2>
+                    <p className="text-sm text-slate-400 max-w-md mx-auto">
+                      We are running our AI classification model on your dishes to compute nutrition profiles and health scores.
+                    </p>
+                  </div>
+                  
+                  <div className="w-full max-w-md space-y-2.5">
+                    <div className="flex justify-between items-center text-xs font-semibold">
+                      <span className="text-slate-400">Analysis Progress</span>
+                      <span className="text-violet-400">{completedOrFailedCount} of {totalItemsCount} dishes ({analysisProgress}%)</span>
+                    </div>
+                    {/* Progress Bar */}
+                    <div className="w-full h-2.5 rounded-full bg-white/5 border border-white/10 overflow-hidden">
+                      <div 
+                        className="h-full bg-linear-to-r from-violet-500 to-purple-500 transition-all duration-500 ease-out shadow-[0_0_10px_rgba(139,92,246,0.5)]"
+                        style={{ width: `${analysisProgress}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-1 items-center text-[10px] text-slate-500 italic mt-2">
+                    <span>This page will automatically update once analysis is complete.</span>
+                    {failedItemsCount > 0 && (
+                      <span className="text-rose-400 font-medium not-italic mt-1">({failedItemsCount} items failed to classify, continuing with others)</span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-6">
                 
                 {/* KPI Metrics Row */}
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -1371,7 +1449,8 @@ export default function Dashboard() {
                   
                 </div>
               </div>
-            )}
+            )
+          )}
 
             {activeTab === "orders" && (
               // Order Log Table Tab
