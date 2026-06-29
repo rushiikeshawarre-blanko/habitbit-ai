@@ -8,6 +8,9 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str = ""
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
+    FRONTEND_URL: str = "http://localhost:3000"
+    BACKEND_URL: str = "http://localhost:8000"
+    ALLOWED_ORIGINS: str = "http://localhost:3000,https://habitbite.vercel.app,https://habitbite.in,https://www.habitbite.in"
 
     model_config = SettingsConfigDict(
         env_file=".env",

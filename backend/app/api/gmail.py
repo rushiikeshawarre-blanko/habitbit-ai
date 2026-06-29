@@ -35,7 +35,12 @@ async def get_auth_url(x_user_email: str = Header(...)):
     await supabase_client.create_oauth_state(state, user["id"])
 
     # Build Google OAuth consent screen URL requesting readonly gmail access
-    redirect_uri = "http://localhost:8000/api/gmail/callback"
+    redirect_uri = f"{settings.BACKEND_URL.rstrip('/')}/api/gmail/callback"
+    
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.info(f"Generating OAuth URL - BACKEND_URL: {settings.BACKEND_URL}, FRONTEND_URL: {settings.FRONTEND_URL}, redirect_uri: {redirect_uri}")
+
     google_url = (
         "https://accounts.google.com/o/oauth2/v2/auth?"
         f"client_id={settings.GOOGLE_CLIENT_ID}&"
@@ -60,22 +65,35 @@ async def oauth_callback(
     exchanges the code for OAuth tokens, verifies Gmail email address consistency,
     persists the refresh token, and redirects back to the dashboard.
     """
+    import logging
+    logger = logging.getLogger(__name__)
+    
+    frontend_base = settings.FRONTEND_URL.rstrip('/')
+    backend_base = settings.BACKEND_URL.rstrip('/')
+    
+    logger.info(f"OAuth Callback Init - FRONTEND_URL: {settings.FRONTEND_URL}, BACKEND_URL: {settings.BACKEND_URL}")
+
     if error:
-        return RedirectResponse(url=f"http://localhost:3000/dashboard?gmail=error&message={error}")
+        logger.info(f"OAuth Callback Error redirect: {frontend_base}/dashboard?gmail=error&message={error}")
+        return RedirectResponse(url=f"{frontend_base}/dashboard?gmail=error&message={error}")
 
     if not code or not state:
-        return RedirectResponse(url="http://localhost:3000/dashboard?gmail=error&message=missing_parameters")
+        logger.info(f"OAuth Callback Missing Parameters redirect: {frontend_base}/dashboard?gmail=error&message=missing_parameters")
+        return RedirectResponse(url=f"{frontend_base}/dashboard?gmail=error&message=missing_parameters")
 
     # 1. Validate state and retrieve user_id. Deleted immediately on read inside the helper.
     state_record = await supabase_client.get_and_delete_oauth_state(state)
     if not state_record:
-        return RedirectResponse(url="http://localhost:3000/dashboard?gmail=error&message=invalid_state")
+        logger.info(f"OAuth Callback Invalid State redirect: {frontend_base}/dashboard?gmail=error&message=invalid_state")
+        return RedirectResponse(url=f"{frontend_base}/dashboard?gmail=error&message=invalid_state")
 
     user_id = state_record["user_id"]
 
     try:
         # 2. Exchange authorization code for tokens
-        redirect_uri = "http://localhost:8000/api/gmail/callback"
+        redirect_uri = f"{backend_base}/api/gmail/callback"
+        logger.info(f"OAuth Code Exchange redirect_uri used: {redirect_uri}")
+        
         async with httpx.AsyncClient() as client:
             token_resp = await client.post(
                 "https://oauth2.googleapis.com/token",
@@ -89,7 +107,8 @@ async def oauth_callback(
             )
             
             if token_resp.status_code != 200:
-                return RedirectResponse(url="http://localhost:3000/dashboard?gmail=error&message=token_exchange_failed")
+                logger.info(f"OAuth Token Exchange Failed redirect: {frontend_base}/dashboard?gmail=error&message=token_exchange_failed")
+                return RedirectResponse(url=f"{frontend_base}/dashboard?gmail=error&message=token_exchange_failed")
             
             token_data = token_resp.json()
             access_token = token_data.get("access_token")
@@ -103,7 +122,8 @@ async def oauth_callback(
                 if existing and existing.get("refresh_token"):
                     refresh_token = existing["refresh_token"]
                 else:
-                    return RedirectResponse(url="http://localhost:3000/dashboard?gmail=error&message=missing_refresh_token")
+                    logger.info(f"OAuth Missing Refresh Token redirect: {frontend_base}/dashboard?gmail=error&message=missing_refresh_token")
+                    return RedirectResponse(url=f"{frontend_base}/dashboard?gmail=error&message=missing_refresh_token")
 
         # 3. Retrieve Gmail email address from Google profile to verify consistency
         async with httpx.AsyncClient() as client:
@@ -113,11 +133,10 @@ async def oauth_callback(
             )
 
             if profile_resp.status_code != 200:
-                return RedirectResponse(url="http://localhost:3000/dashboard?gmail=error&message=failed_to_fetch_profile")
+                logger.info(f"OAuth Profile Retrieval Failed redirect: {frontend_base}/dashboard?gmail=error&message=failed_to_fetch_profile")
+                return RedirectResponse(url=f"{frontend_base}/dashboard?gmail=error&message=failed_to_fetch_profile")
             
             google_email = profile_resp.json().get("email")
-
-
 
         # Calculate expiration time
         expires_at = (datetime.now(timezone.utc) + timedelta(seconds=expires_in)).isoformat()
@@ -131,19 +150,21 @@ async def oauth_callback(
             gmail_connected=True
         )
 
-
         # 5. Consistency check with user email
         user_record = await supabase_client.get_user_by_id(user_id)
         user_email = user_record.get("email", "")
 
         if google_email.lower() != user_email.lower():
             # Mismatch warning redirect (do not block user, but show warning)
-            return RedirectResponse(url=f"http://localhost:3000/dashboard?gmail=mismatch&gmail_email={google_email}")
+            logger.info(f"OAuth Email Mismatch redirect: {frontend_base}/dashboard?gmail=mismatch&gmail_email={google_email}")
+            return RedirectResponse(url=f"{frontend_base}/dashboard?gmail=mismatch&gmail_email={google_email}")
         
-        return RedirectResponse(url="http://localhost:3000/dashboard?gmail=connected")
+        logger.info(f"OAuth Success redirect: {frontend_base}/dashboard?gmail=connected")
+        return RedirectResponse(url=f"{frontend_base}/dashboard?gmail=connected")
 
     except Exception as e:
-        return RedirectResponse(url=f"http://localhost:3000/dashboard?gmail=error&message={str(e)}")
+        logger.info(f"OAuth Exception redirect: {frontend_base}/dashboard?gmail=error&message={str(e)}")
+        return RedirectResponse(url=f"{frontend_base}/dashboard?gmail=error&message={str(e)}")
 
 @router.get("/status")
 async def get_gmail_status(x_user_email: str = Header(...)):
