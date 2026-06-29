@@ -9,6 +9,19 @@ export default function UserProfile() {
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
+  const user = session?.user;
+  const fallbackUrl = user 
+    ? `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(user.name || "User")}` 
+    : "";
+  const [imgSrc, setImgSrc] = useState(user?.image || fallbackUrl || "");
+
+  // Sync image source unconditionally
+  useEffect(() => {
+    if (user) {
+      setImgSrc(user.image || fallbackUrl);
+    }
+  }, [user, fallbackUrl]);
+
   // Close dropdown on clicking outside
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -22,10 +35,7 @@ export default function UserProfile() {
     };
   }, []);
 
-  if (!session?.user) return null;
-
-  const user = session.user;
-  const avatarUrl = user.image || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(user.name || "User")}`;
+  if (!session?.user || !user) return null;
 
   return (
     <div className="relative" ref={dropdownRef}>
@@ -34,7 +44,8 @@ export default function UserProfile() {
         className="flex items-center gap-2 p-1.5 rounded-xl border border-white/5 bg-white/5 hover:bg-white/10 transition-all cursor-pointer focus:outline-none"
       >
         <img
-          src={avatarUrl}
+          src={imgSrc}
+          onError={() => setImgSrc(fallbackUrl)}
           alt={user.name || "User profile"}
           className="w-8 h-8 rounded-lg object-cover border border-white/10"
         />

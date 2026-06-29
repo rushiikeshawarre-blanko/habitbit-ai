@@ -12,7 +12,12 @@ app = FastAPI(
 # Set up CORS middleware for Next.js frontend communication
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=[
+        "http://localhost:3000",
+        "https://habitbite.vercel.app",
+        "https://habitbite.in",
+        "https://www.habitbite.in",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
